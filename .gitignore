@@ -1,0 +1,75 @@
+# Local agent/task workspaces and scratch data
+.agents/
+.codex/
+.codex-tasks/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+!.env.sample
+*.local
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# User-generated sing-box/web UI exports
+config.json
+config.*.json
+sing-box*.json
+singbox*.json
+*-config.json
+*-state.json
+state.json
+state.*.json
+subscriptions*.txt
+subscriptions*.json
+profile*.json
+profiles*.json
+
+# Dependencies
+node_modules/
+
+# Build and test output
+dist/
+build/
+out/
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+
+# Caches
+.cache/
+.parcel-cache/
+.vite/
+.eslintcache
+*.tsbuildinfo
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Temporary files
+tmp/
+temp/
+.tmp/
+*.tmp
+*.temp
+*.bak
+*.backup
+*.swp
+*.swo
+
+# OS and editor metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.code-workspace

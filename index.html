@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>sing-box 配置工坊</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <aside class="sidebar" aria-label="应用导航">
+        <div class="brand-block">
+          <div class="brand-mark">SB</div>
+          <div>
+            <h1>sing-box 配置工坊</h1>
+            <p>节点、订阅、规则和分流组一处生成</p>
+          </div>
+        </div>
+
+        <nav class="nav-list" id="navList" aria-label="配置步骤"></nav>
+
+        <div class="sidebar-status">
+          <div>
+            <span class="muted">节点</span>
+            <strong id="nodeCount">0</strong>
+          </div>
+          <div>
+            <span class="muted">规则</span>
+            <strong id="ruleCount">0</strong>
+          </div>
+          <div>
+            <span class="muted">告警</span>
+            <strong id="warningCount">0</strong>
+          </div>
+        </div>
+      </aside>
+
+      <main class="workspace">
+        <header class="topbar">
+          <div>
+            <p class="eyebrow" id="sectionEyebrow">配置总览</p>
+            <h2 id="sectionTitle">工作台</h2>
+          </div>
+          <div class="topbar-actions">
+            <button class="icon-button" id="importStateButton" title="导入工坊状态" aria-label="导入工坊状态">
+              <span aria-hidden="true">↥</span>
+            </button>
+            <button class="icon-button" id="exportStateButton" title="导出工坊状态" aria-label="导出工坊状态">
+              <span aria-hidden="true">↧</span>
+            </button>
+            <button class="icon-button" id="resetButton" title="恢复默认模板" aria-label="恢复默认模板">
+              <span aria-hidden="true">↺</span>
+            </button>
+            <button class="primary-button" id="downloadButton">下载 config.json</button>
+          </div>
+        </header>
+
+        <section class="notice-band">
+          <div>
+            <strong>生成目标</strong>
+            <span id="profileSummary"></span>
+          </div>
+          <div class="notice-actions">
+            <button class="ghost-button" id="copyButton">复制配置</button>
+            <button class="ghost-button" id="formatButton">重新格式化</button>
+          </div>
+        </section>
+
+        <div class="content-grid">
+          <section class="panel editor-panel">
+            <div class="tab-panel active" data-panel="overview"></div>
+            <div class="tab-panel" data-panel="nodes"></div>
+            <div class="tab-panel" data-panel="subscriptions"></div>
+            <div class="tab-panel" data-panel="groups"></div>
+            <div class="tab-panel" data-panel="rules"></div>
+            <div class="tab-panel" data-panel="settings"></div>
+          </section>
+
+          <aside class="preview-panel">
+            <div class="preview-header">
+              <div>
+                <p class="eyebrow">实时预览</p>
+                <h3>config.json</h3>
+              </div>
+              <div class="preview-actions">
+                <button class="icon-button" id="collapsePreviewButton" title="折叠预览" aria-label="折叠预览">
+                  <span aria-hidden="true">⇆</span>
+                </button>
+              </div>
+            </div>
+            <div class="warning-list" id="warningList"></div>
+            <pre id="configPreview" class="config-preview" tabindex="0"></pre>
+          </aside>
+        </div>
+      </main>
+    </div>
+
+    <dialog id="nodeDialog" class="modal">
+      <form method="dialog" class="modal-body" id="nodeForm">
+        <header>
+          <div>
+            <p class="eyebrow">节点</p>
+            <h3 id="nodeDialogTitle">新增节点</h3>
+          </div>
+          <button class="icon-button" type="button" data-action="close-dialog" aria-label="关闭">×</button>
+        </header>
+        <div class="form-grid" id="nodeFormFields"></div>
+        <footer>
+          <button class="ghost-button" type="button" data-action="close-dialog">取消</button>
+          <button class="primary-button" id="saveNodeButton" type="submit" value="default">保存节点</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="groupDialog" class="modal">
+      <form method="dialog" class="modal-body" id="groupForm">
+        <header>
+          <div>
+            <p class="eyebrow">分流组</p>
+            <h3 id="groupDialogTitle">新增分流组</h3>
+          </div>
+          <button class="icon-button" type="button" data-action="close-dialog" aria-label="关闭">×</button>
+        </header>
+        <div class="form-grid" id="groupFormFields"></div>
+        <footer>
+          <button class="ghost-button" type="button" data-action="close-dialog">取消</button>
+          <button class="primary-button" id="saveGroupButton" type="submit" value="default">保存分流组</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="ruleDialog" class="modal">
+      <form method="dialog" class="modal-body" id="ruleForm">
+        <header>
+          <div>
+            <p class="eyebrow">路由规则</p>
+            <h3 id="ruleDialogTitle">新增规则</h3>
+          </div>
+          <button class="icon-button" type="button" data-action="close-dialog" aria-label="关闭">×</button>
+        </header>
+        <div class="form-grid" id="ruleFormFields"></div>
+        <footer>
+          <button class="ghost-button" type="button" data-action="close-dialog">取消</button>
+          <button class="primary-button" id="saveRuleButton" type="submit" value="default">保存规则</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="ruleSetDialog" class="modal">
+      <form method="dialog" class="modal-body" id="ruleSetForm">
+        <header>
+          <div>
+            <p class="eyebrow">规则集</p>
+            <h3 id="ruleSetDialogTitle">新增规则集</h3>
+          </div>
+          <button class="icon-button" type="button" data-action="close-dialog" aria-label="关闭">×</button>
+        </header>
+        <div class="form-grid" id="ruleSetFormFields"></div>
+        <footer>
+          <button class="ghost-button" type="button" data-action="close-dialog">取消</button>
+          <button class="primary-button" id="saveRuleSetButton" type="submit" value="default">保存规则集</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <input id="fileInput" type="file" accept=".txt,.json,.yaml,.yml" hidden />
+    <input id="stateInput" type="file" accept=".json" hidden />
+
+    <script src="./ruleset-hub-data.js" defer></script>
+    <script src="./app.js" defer></script>
+  </body>
+</html>
