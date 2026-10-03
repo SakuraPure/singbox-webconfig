@@ -64,6 +64,7 @@ const ids = [
   "resetButton",
   "fileInput",
   "stateInput",
+  "dnsPresetInput",
   "importStateButton",
   "exportStateButton",
   "collapsePreviewButton",
@@ -86,7 +87,7 @@ const ids = [
 ];
 
 const elements = new Map(ids.map((id) => [id, new ElementStub(id)]));
-const panels = ["overview", "nodes", "subscriptions", "groups", "rules", "settings"].map((panel) => {
+const panels = ["overview", "nodes", "subscriptions", "groups", "rules", "dns", "wiki", "labs", "settings"].map((panel) => {
   const element = new ElementStub();
   element.dataset.panel = panel;
   return element;
@@ -152,8 +153,20 @@ const context = {
   console,
 };
 
+const wikiSource = await readFile(new URL("./dns-wiki.js", import.meta.url), "utf8");
+vm.runInNewContext(wikiSource, context, { filename: "dns-wiki.js" });
 const source = await readFile(new URL("./app.js", import.meta.url), "utf8");
 vm.runInNewContext(source, context, { filename: "app.js" });
+
+const wikiData = context.window.__DNS_WIKI_DATA__;
+if (!wikiData || !Array.isArray(wikiData.sections) || wikiData.sections.length < 10) {
+  throw new Error("Expected DNS Wiki data to include a complete section catalog");
+}
+for (const sectionId of ["top-level", "rule-actions", "fakeip-linkage", "errors"]) {
+  if (!wikiData.sections.some((section) => section.id === sectionId)) {
+    throw new Error(`Expected DNS Wiki section ${sectionId}`);
+  }
+}
 
 const preview = elements.get("configPreview").textContent;
 const config = JSON.parse(preview);
@@ -172,24 +185,44 @@ if (!config.route || !Array.isArray(config.route.rules)) {
   throw new Error("Expected generated config to include route rules");
 }
 
-if (config.http_clients?.length) {
-  throw new Error("Expected default config to omit rule-set HTTP clients when remote rule-sets are disabled");
+const dnsHijackRule = config.route.rules.find((rule) => rule.action === "hijack-dns");
+if (dnsHijackRule?.type !== "logical" || dnsHijackRule.mode !== "or" || !dnsHijackRule.rules?.some((rule) => rule.port === 53) || !dnsHijackRule.rules?.some((rule) => rule.protocol === "dns")) {
+  throw new Error("Expected DNS hijack to cover both port 53 and recognized DNS protocol");
 }
 
-if (config.route.rule_set?.some((ruleSet) => ruleSet.type === "remote")) {
-  throw new Error("Expected default config to omit remote rule-sets for offline-safe startup");
+const ntpRouteRule = config.route.rules.find((rule) => rule.action === "route" && rule.rules?.some?.((nested) => nested.protocol === "ntp"));
+if (ntpRouteRule?.outbound !== "DIRECT" || !ntpRouteRule.rules.some((rule) => rule.network === "udp" && rule.port === 123)) {
+  throw new Error("Expected NTP traffic to route DIRECT by protocol or UDP/123");
+}
+if (config.ntp?.domain_resolver !== "local-dns") {
+  throw new Error("Expected top-level NTP to use its configured DNS resolver");
 }
 
-if (config.route.rules.some((rule) => Array.isArray(rule.rule_set))) {
-  throw new Error("Expected default config to skip rules that depend on disabled remote rule-sets");
+const defaultFirewallRules = config.route.rules.filter((rule) => rule.action === "reject" && ["tcp", "udp"].includes(rule.network));
+if (!defaultFirewallRules.some((rule) => rule.network === "tcp" && rule.port_range?.includes("6881:6889")) ||
+    !defaultFirewallRules.some((rule) => rule.network === "udp" && rule.port_range?.includes("6881:6889")) ||
+    !defaultFirewallRules.some((rule) => rule.network === "udp" && rule.port?.includes(51820))) {
+  throw new Error("Expected conservative BT/PT, backdoor and VPN firewall categories");
+}
+if (defaultFirewallRules.some((rule) => rule.port?.includes?.(80) || rule.port?.includes?.(443) || rule.port?.includes?.(3478))) {
+  throw new Error("Expected default firewall not to block web, QUIC or STUN/game ports");
+}
+const firstFirewallIndex = config.route.rules.findIndex((rule) => rule.action === "reject" && rule.network === "tcp" && rule.port_range?.includes("6881:6889"));
+const lastUserRuleIndex = Math.max(...config.route.rules.map((rule, index) => rule.rule_set || rule.domain_keyword ? index : -1));
+if (firstFirewallIndex <= lastUserRuleIndex) {
+  throw new Error("Expected default high-risk firewall to run after user route rules");
 }
 
-if (config.dns?.rules?.some((rule) => Array.isArray(rule.rule_set))) {
-  throw new Error("Expected default DNS config to skip rules that depend on disabled remote rule-sets");
+if (!config.http_clients?.some((client) => client.tag === "rule-set-direct") || !config.route.rule_set?.some((ruleSet) => ruleSet.type === "remote")) {
+  throw new Error("Expected enabled remote rule-sets to remain remote and define an HTTP client");
 }
 
-if (config.route.default_http_client) {
-  throw new Error("Expected default config to omit route.default_http_client without remote rule-sets");
+if (!config.route.rules.some((rule) => Array.isArray(rule.rule_set)) || !config.dns?.rules?.some((rule) => Array.isArray(rule.rule_set))) {
+  throw new Error("Expected route and DNS rules to reference enabled rule-sets directly");
+}
+
+if (config.route.default_http_client !== "rule-set-direct") {
+  throw new Error("Expected remote rule-sets to configure route.default_http_client");
 }
 
 const tunInbound = config.inbounds.find((item) => item.type === "tun");
@@ -234,26 +267,139 @@ if (!api) {
   throw new Error("Expected test API to be exposed");
 }
 
-api.updateSettings({ ruleSetMode: "local" });
-const localRuleSetConfig = api.buildConfig();
-if (localRuleSetConfig.http_clients?.length || localRuleSetConfig.route.default_http_client) {
-  throw new Error("Expected local rule-set mode to avoid HTTP clients");
+context.fetch = async () => {
+  throw new TypeError("Failed to fetch");
+};
+const fallbackHub = await api.updateRulesetHub();
+if (!fallbackHub?.list?.length || api.getState().rulesetHub.updatedAt !== "preloaded") {
+  throw new Error("Expected rule-set hub updates to preserve the preloaded index when fetch is blocked");
+}
+const importedHub = api.importRulesetHubPayload({
+  ...fallbackHub,
+  list: [...fallbackHub.list, { name: "smoke-import", type: "geosite", count: 1 }],
+}, "smoke-test");
+if (!importedHub.list.some((entry) => entry.name === "smoke-import")) {
+  throw new Error("Expected rule-set hub JSON imports to replace the current index");
 }
 
-const localRuleSet = localRuleSetConfig.route.rule_set?.find((ruleSet) => ruleSet.tag === "geosite-cn");
-if (!localRuleSet || localRuleSet.type !== "local" || localRuleSet.path !== "rule-set/geosite-cn.srs") {
-  throw new Error("Expected local rule-set mode to convert default remote rule-sets to local SRS paths");
+api.updateSettings({
+  firewallScope: "global",
+  firewallCustomTcpPorts: "80, bad, 9000-9010",
+  firewallCustomUdpPorts: "53, 123, 443, 3478",
+  stunMode: "proxy",
+  stunDetour: "PROXY",
+  blockQuic: false,
+});
+const globalFirewallConfig = api.buildConfig();
+const globalFirewallIndex = globalFirewallConfig.route.rules.findIndex((rule) => rule.action === "reject" && rule.network === "tcp" && rule.port_range?.includes("6881:6889"));
+const privateRouteIndex = globalFirewallConfig.route.rules.findIndex((rule) => rule.ip_is_private === true);
+if (globalFirewallIndex < 0 || globalFirewallIndex >= privateRouteIndex) {
+  throw new Error("Expected global firewall scope to run before private and user rules");
+}
+const firewallWarnings = api.validateConfig(globalFirewallConfig).join("\n");
+for (const marker of ["格式无效", "端口 53", "UDP 防火墙包含 123", "UDP 防火墙包含 443", "STUN 代理端口重叠", "TCP 防火墙包含 80/443"]) {
+  if (!firewallWarnings.includes(marker)) throw new Error(`Expected firewall validation warning: ${marker}`);
+}
+api.updateSettings({
+  firewallScope: "after_user",
+  firewallCustomTcpPorts: "",
+  firewallCustomUdpPorts: "",
+  stunMode: "reject",
+  blockQuic: true,
+});
+
+const originalRuleSets = api.getState().ruleSets;
+api.replaceRuleSets([
+  {
+    tag: "test-remote",
+    type: "remote",
+    format: "binary",
+    url: "https://example.com/test-remote.srs",
+    enabled: true,
+  },
+  {
+    tag: "test-remote-proxy",
+    type: "remote",
+    format: "binary",
+    url: "https://example.com/test-remote-proxy.srs",
+    downloadDetour: "PROXY",
+    enabled: true,
+  },
+  {
+    tag: "test-local",
+    type: "local",
+    format: "binary",
+    path: "rule-set/test-local.srs",
+    enabled: true,
+  },
+  {
+    tag: "test-inline",
+    type: "inline",
+    inlineRules: '[{"domain_suffix":["inline.example"]}]',
+    enabled: true,
+  },
+]);
+api.updateSettings({
+  dnsLocalRuleSets: "test-remote, test-local, test-inline",
+  dnsFakeIpRuleSets: "",
+  dnsRejectRuleSets: "",
+  dnsEvaluateRuleSets: "",
+  dnsBypassRuleSets: "",
+});
+const typedRuleSetConfig = api.buildConfig();
+const typedRemote = typedRuleSetConfig.route.rule_set?.find((ruleSet) => ruleSet.tag === "test-remote");
+const typedRemoteProxy = typedRuleSetConfig.route.rule_set?.find((ruleSet) => ruleSet.tag === "test-remote-proxy");
+const typedLocal = typedRuleSetConfig.route.rule_set?.find((ruleSet) => ruleSet.tag === "test-local");
+const typedInline = typedRuleSetConfig.route.rule_set?.find((ruleSet) => ruleSet.tag === "test-inline");
+if (typedRemote?.type !== "remote" || typedRemote.url !== "https://example.com/test-remote.srs" || typedRemote.path) {
+  throw new Error("Expected remote rule-set type to remain remote");
+}
+const directRuleSetClient = typedRuleSetConfig.http_clients?.find((client) => client.tag === typedRemote.http_client);
+const proxyRuleSetClient = typedRuleSetConfig.http_clients?.find((client) => client.tag === typedRemoteProxy?.http_client);
+if (directRuleSetClient?.detour || proxyRuleSetClient?.detour !== "PROXY" || typedRemote.http_client === typedRemoteProxy?.http_client) {
+  throw new Error("Expected remote rule-sets to bind and reuse HTTP clients by download outbound");
+}
+if (typedLocal?.type !== "local" || typedLocal.path !== "rule-set/test-local.srs" || typedLocal.url) {
+  throw new Error("Expected local rule-set type to remain local");
+}
+if (typedInline?.type !== "inline" || typedInline.format || typedInline.rules?.[0]?.domain_suffix?.[0] !== "inline.example") {
+  throw new Error("Expected inline rule-set type to remain inline");
+}
+if (!typedRuleSetConfig.dns?.rules?.some((rule) => rule.server === "local-dns" && ["test-remote", "test-local", "test-inline"].every((tag) => rule.rule_set?.includes(tag)))) {
+  throw new Error("Expected DNS rules to reference selected rule-sets regardless of their source type");
+}
+const typedRulesHtml = api.renderRules();
+for (const marker of ["按 remote 类型原样输出", "按 local 类型原样输出", "按 inline 类型原样输出", "下载: PROXY", "open-ruleset-hub-file"]) {
+  if (!typedRulesHtml.includes(marker)) throw new Error(`Expected rule-set UI to include ${marker}`);
+}
+const typedDnsHtml = api.renderDns();
+for (const marker of ["dns-ruleset-picker", "test-remote", "test-local", "test-inline", "data-dns-ruleset-bind"]) {
+  if (!typedDnsHtml.includes(marker)) throw new Error(`Expected DNS rule-set selector UI to include ${marker}`);
 }
 
-if (!localRuleSetConfig.route.rules.some((rule) => Array.isArray(rule.rule_set) && rule.rule_set.includes("geosite-cn"))) {
-  throw new Error("Expected local rule-set mode to keep rules that depend on rule_set");
+api.replaceRuleSets(originalRuleSets);
+
+api.updateSettings({
+  dnsLocalRuleSets: "",
+  dnsFakeIpRuleSets: "",
+  dnsRejectRuleSets: "",
+  dnsEvaluateRuleSets: "geosite-cn",
+});
+const evaluateDnsConfig = api.buildConfig();
+if (!evaluateDnsConfig.dns?.rules?.some((rule) => rule.action === "evaluate" && rule.server === "ggdns" && rule.rule_set?.includes("geosite-cn"))) {
+  throw new Error("Expected DNS evaluate action to be generated for 1.14 response matching");
+}
+if (!evaluateDnsConfig.dns?.rules?.some((rule) => rule.match_response === true && rule.ip_is_private === true && rule.action === "reject")) {
+  throw new Error("Expected DNS match_response reject rule to be generated after evaluate");
 }
 
-if (!localRuleSetConfig.dns?.rules?.some((rule) => Array.isArray(rule.rule_set) && rule.rule_set.includes("geosite-cn"))) {
-  throw new Error("Expected local rule-set mode to keep DNS rules that depend on rule_set");
-}
+api.updateSettings({
+  dnsLocalRuleSets: "private, geosite-cn, geoip-cn, cn, microsoft-cn, apple-cn, games-cn",
+  dnsFakeIpRuleSets: "geosite-geolocation-!cn, google, fcm, android, proxy, gfw, ai",
+  dnsRejectRuleSets: "geosite-category-ads-all, httpDNS, DNSreject, ads",
+  dnsEvaluateRuleSets: "games, networktest, fakeip-filter",
+});
 
-api.updateSettings({ ruleSetMode: "remote" });
 const remoteRuleSetConfig = api.buildConfig();
 const ruleSetHttpClient = remoteRuleSetConfig.http_clients?.find((client) => client.tag === "rule-set-direct");
 if (!ruleSetHttpClient) {
@@ -282,9 +428,7 @@ if (remoteRuleSetConfig.route.default_http_client !== "rule-set-direct") {
   throw new Error("Expected route.default_http_client to be generated for remote rule-sets");
 }
 
-api.updateSettings({ ruleSetMode: "offline" });
-
-if (config.route.default_domain_resolver !== "bootstrap") {
+if (config.route.default_domain_resolver !== "local-dns") {
   throw new Error("Expected route.default_domain_resolver to be generated for sing-box 1.14");
 }
 
@@ -329,14 +473,19 @@ for (const server of config.dns?.servers || []) {
   }
 }
 
-const localDns = config.dns?.servers?.find((item) => item.tag === "local");
-if (localDns?.type !== "https" || localDns.server !== "dns.alidns.com" || localDns.path !== "/dns-query") {
-  throw new Error("Expected https DNS address to convert to the new server/path format");
+const localDns = config.dns?.servers?.find((item) => item.tag === "local-dns");
+if (localDns?.type !== "local") {
+  throw new Error("Expected local-dns to use the 1.14 local DNS server format");
 }
 
-const remoteDns = config.dns?.servers?.find((item) => item.tag === "remote");
-if (remoteDns?.type !== "tls" || remoteDns.server !== "8.8.8.8") {
-  throw new Error("Expected tls DNS address to convert to the new server format");
+const remoteDns = config.dns?.servers?.find((item) => item.tag === "ggdns");
+if (remoteDns?.type !== "https" || remoteDns.server !== "dns.google" || remoteDns.path !== "/dns-query" || remoteDns.domain_resolver !== "hosts_fix") {
+  throw new Error("Expected ggdns to use DoH with hosts_fix domain resolver");
+}
+
+const backupDns = config.dns?.servers?.find((item) => item.tag === "backup-dns");
+if (backupDns?.type !== "https" || backupDns.server !== "cloudflare-dns.com" || backupDns.domain_resolver !== "hosts_fix") {
+  throw new Error("Expected backup-dns to use Cloudflare DoH with hosts_fix domain resolver");
 }
 
 for (const rule of config.dns?.rules || []) {
@@ -427,14 +576,283 @@ if (badFingerprint?.tls?.utls?.fingerprint) {
   throw new Error("Expected invalid mihomo client-fingerprint hashes to be omitted from sing-box uTLS");
 }
 
-if (converted.http_clients?.length || converted.route.default_http_client) {
-  throw new Error("Expected converted config export to remain offline-safe by default");
+if (!converted.http_clients?.length || !converted.route.rule_set?.some((ruleSet) => ruleSet.type === "remote")) {
+  throw new Error("Expected imported nodes to preserve enabled remote rule-sets and their HTTP client");
 }
 
-if (converted.route.rule_set?.some((ruleSet) => ruleSet.type === "remote")) {
-  throw new Error("Expected converted config export to omit remote rule-sets by default");
+// anytls：mihomo 条目没写 tls: true 也必须生成 tls，否则 sing-box 启动报 TLS required。
+const anytlsYaml = `
+proxies:
+  - name: AnyTLS Yaml A
+    type: anytls
+    server: any-1.example.com
+    port: 8444
+    password: anytls-pass
+    sni: any-1.example.com
+  - { name: AnyTLS Yaml B, type: anytls, server: any-2.example.com, port: 8444, password: anytls-pass, sni: any-1.example.com }
+`;
+const anytlsYamlResult = api.importText(anytlsYaml, "mihomo-anytls.yaml");
+if (anytlsYamlResult.added !== 2) {
+  throw new Error(`Expected 2 anytls mihomo nodes, got ${anytlsYamlResult.added}`);
+}
+
+// anytls 分享链接：密码在 userinfo，协议本身强制 TLS。
+const anytlsText = "anytls://anytls-pass@any-3.example.com:8444?sni=any-3.example.com&insecure=1#AnyTLS Link A anytls://anytls-pass@any-4.example.com:8444#AnyTLS Link B";
+const anytlsLinkResult = api.importText(anytlsText, "anytls-links.txt");
+if (anytlsLinkResult.added !== 2) {
+  throw new Error(`Expected 2 anytls share links, got ${anytlsLinkResult.added}`);
+}
+
+const anytlsNodes = api.getState().nodes.filter((node) => node.type === "anytls");
+if (anytlsNodes.length !== 4 || anytlsNodes.some((node) => node.password !== "anytls-pass" || !node.tlsEnabled)) {
+  throw new Error("Expected imported anytls nodes to keep their password with TLS enabled");
+}
+
+const anytlsConfig = api.buildConfig();
+const anytlsOutbounds = anytlsConfig.outbounds.filter((outbound) => outbound.type === "anytls");
+if (anytlsOutbounds.length !== 4) {
+  throw new Error(`Expected 4 anytls outbounds, got ${anytlsOutbounds.length}`);
+}
+for (const outbound of anytlsOutbounds) {
+  if (outbound.password !== "anytls-pass" || outbound.tls?.enabled !== true || !outbound.tls.server_name) {
+    throw new Error(`Expected anytls outbound ${outbound.tag} to include password, tls and server_name`);
+  }
+  if (outbound.transport || outbound.multiplex) {
+    throw new Error(`Expected anytls outbound ${outbound.tag} to skip transport and multiplex`);
+  }
+}
+
+const anytlsSniOutbound = anytlsOutbounds.find((outbound) => outbound.tag === "AnyTLS-Yaml-B");
+if (anytlsSniOutbound?.tls?.server_name !== "any-1.example.com") {
+  throw new Error("Expected mihomo anytls sni to become sing-box tls.server_name");
+}
+
+const anytlsInsecureOutbound = anytlsOutbounds.find((outbound) => outbound.tag === "AnyTLS-Link-A");
+if (anytlsInsecureOutbound?.tls?.server_name !== "any-3.example.com" || anytlsInsecureOutbound?.tls?.insecure !== true) {
+  throw new Error("Expected anytls link sni/insecure to reach sing-box tls fields");
+}
+
+// 没有密码的 anytls 节点不会导致启动失败，但需要在校验列表里被点名。
+api.importText("anytls://@any-5.example.com:8444#AnyTLS NoPass", "anytls-nopass.txt");
+const anytlsWarnings = api.validateConfig(api.buildConfig()).join("\n");
+if (!anytlsWarnings.includes("AnyTLS-NoPass") || !anytlsWarnings.includes("缺少密码")) {
+  throw new Error("Expected a validation warning for anytls nodes without a password");
+}
+
+api.applyDnsPreset("strict");
+const strictPresetConfig = api.buildConfig();
+const strictState = api.getState();
+const strictDnsProxy = strictPresetConfig.outbounds.find((outbound) => outbound.tag === "DNS-PROXY");
+if (!strictDnsProxy || strictDnsProxy.outbounds.includes("DIRECT")) {
+  throw new Error("Expected strict DNS preset to create DNS-PROXY without DIRECT fallback");
+}
+if (strictPresetConfig.dns?.final !== "fakeip" || !strictPresetConfig.dns.servers.some((server) => server.tag === "fakeip")) {
+  throw new Error("Expected strict DNS preset to use Fake-IP as the final DNS server");
+}
+const strictLocalDns = strictPresetConfig.dns.servers.find((server) => server.tag === "local-dns");
+if (strictLocalDns?.type !== "https" || strictLocalDns.server !== "dns.alidns.com") {
+  throw new Error("Expected strict DNS preset to use direct AliDNS DoH for domestic domains");
+}
+const strictRemoteDns = strictPresetConfig.dns.servers.find((server) => server.tag === "ggdns");
+if (strictRemoteDns?.detour !== "DNS-PROXY" || strictPresetConfig.route.default_domain_resolver !== "ggdns") {
+  throw new Error("Expected strict DNS preset to force remote DNS through DNS-PROXY");
+}
+if (!strictPresetConfig.route.rules.some((rule) => rule.action === "reject" && Array.isArray(rule.protocol) && rule.protocol.includes("stun"))) {
+  throw new Error("Expected strict DNS preset to reject STUN/DTLS");
+}
+if (!strictPresetConfig.route.rules.some((rule) => rule.action === "reject" && rule.rule_set?.includes("geosite-category-doh"))) {
+  throw new Error("Expected strict DNS preset to block known DoH bypass rule-sets");
+}
+if (!strictPresetConfig.route.rules.some((rule) => rule.action === "hijack-dns" && rule.type === "logical") ||
+    !strictPresetConfig.route.rules.some((rule) => rule.action === "reject" && rule.network === "tcp" && rule.port_range?.includes("6881:6889"))) {
+  throw new Error("Expected strict DNS preset to enable full DNS hijack and conservative high-risk firewall");
+}
+if (strictState.settings.dnsRejectNonAddressQueries !== true) {
+  throw new Error("Expected strict DNS preset to reject non-address queries");
+}
+const strictHttpDnsRuleSet = strictPresetConfig.route.rule_set?.find((ruleSet) => ruleSet.tag === "geosite-category-httpdns-cn");
+const strictHttpClient = strictPresetConfig.http_clients?.find((client) => client.tag === strictHttpDnsRuleSet?.http_client);
+if (!strictHttpClient || strictHttpClient.detour !== "DNS-PROXY" || strictHttpDnsRuleSet?.type !== "remote" || !strictHttpDnsRuleSet.url || strictHttpDnsRuleSet.path) {
+  throw new Error("Expected strict DNS preset to download remote rule-sets through DNS-PROXY without local paths");
+}
+
+api.applyDnsPreset("gaming");
+const gamingPresetConfig = api.buildConfig();
+const gamingState = api.getState();
+if (gamingPresetConfig.dns?.final !== "ggdns" || gamingPresetConfig.dns.servers.some((server) => server.tag === "fakeip")) {
+  throw new Error("Expected gaming DNS preset to use real-IP proxied DoH without Fake-IP");
+}
+if (!gamingPresetConfig.route.rules.some((rule) => rule.action === "route" && rule.outbound === "DNS-PROXY" && Array.isArray(rule.protocol) && rule.protocol.includes("stun"))) {
+  throw new Error("Expected gaming DNS preset to route STUN/DTLS through DNS-PROXY");
+}
+if (gamingPresetConfig.route.rules.some((rule) => rule.action === "reject" && rule.protocol === "quic")) {
+  throw new Error("Expected gaming DNS preset to keep QUIC available");
+}
+if (!gamingPresetConfig.route.rules.some((rule) => rule.action === "reject" && rule.network === "udp" && rule.port_range?.includes("6881:6889")) ||
+    gamingPresetConfig.route.rules.some((rule) => rule.action === "reject" && rule.network === "udp" && rule.port?.includes?.(3478))) {
+  throw new Error("Expected gaming DNS preset to keep the conservative firewall without blocking STUN/game ports");
+}
+if (gamingPresetConfig.dns.rules.some((rule) => rule.query_type?.includes?.("SVCB"))) {
+  throw new Error("Expected gaming DNS preset to preserve SVCB/HTTPS compatibility");
+}
+if (gamingState.settings.dnsEvaluateRuleSets || gamingState.settings.dnsFakeIpRuleSets || gamingState.settings.dnsRejectNonAddressQueries) {
+  throw new Error("Expected gaming DNS preset not to depend on game/Fake-IP rule lists or address-only queries");
+}
+if (!gamingPresetConfig.route.rule_set?.some((ruleSet) => ruleSet.type === "remote") || gamingPresetConfig.route.rule_set?.some((ruleSet) => ruleSet.type === "local" && !ruleSet.path)) {
+  throw new Error("Expected gaming DNS preset rule-sets to preserve their configured types");
+}
+
+const presetNodesBefore = api.getState().nodes.map((node) => node.tag);
+const presetRulesBefore = JSON.stringify(api.getState().rules);
+const savedDnsPreset = api.saveCurrentDnsPreset("My Gaming DNS", "Real-IP gaming profile");
+const portableDnsPreset = api.portableDnsPreset(savedDnsPreset.id);
+if (!portableDnsPreset || portableDnsPreset.settings.fakeIp !== false || portableDnsPreset.settings.stunMode !== "proxy") {
+  throw new Error("Expected current gaming DNS settings to be captured as a custom preset");
+}
+const portableText = JSON.stringify(portableDnsPreset);
+if (portableText.includes('"nodes"') || portableText.includes('"password"') || portableText.includes("trojan-pass")) {
+  throw new Error("Expected portable DNS presets to exclude nodes and proxy credentials");
+}
+
+api.applyDnsPreset("strict");
+api.applyDnsPreset(savedDnsPreset.id);
+const restoredDnsPresetState = api.getState();
+if (restoredDnsPresetState.settings.fakeIp !== false || restoredDnsPresetState.settings.stunMode !== "proxy" || restoredDnsPresetState.settings.dnsFinal !== "ggdns") {
+  throw new Error("Expected saved custom DNS preset to restore gaming DNS settings");
+}
+if (JSON.stringify(restoredDnsPresetState.nodes.map((node) => node.tag)) !== JSON.stringify(presetNodesBefore) || JSON.stringify(restoredDnsPresetState.rules) !== presetRulesBefore) {
+  throw new Error("Expected applying a DNS preset to preserve nodes and ordinary route rules");
+}
+
+const importedPayload = {
+  schema: "singbox-webconfig-dns-preset",
+  version: 1,
+  preset: { ...portableDnsPreset, id: "external-dns-preset", name: "Imported Gaming DNS" },
+};
+const firstImport = api.importDnsPresetPayload(importedPayload);
+const secondImport = api.importDnsPresetPayload(importedPayload);
+if (firstImport.added !== 1 || secondImport.updated !== 1) {
+  throw new Error("Expected DNS preset import to add new IDs and update matching IDs");
+}
+const bundleImport = api.importDnsPresetPayload({
+  schema: "singbox-webconfig-dns-preset",
+  version: 1,
+  presets: [
+    { ...portableDnsPreset, id: "bundle-dns-a", name: "Bundle A" },
+    { ...portableDnsPreset, id: "bundle-dns-b", name: "Bundle B" },
+  ],
+});
+if (bundleImport.added !== 2) {
+  throw new Error("Expected DNS preset bundles to import every valid preset");
+}
+const builtinSearch = api.filteredDnsPresets("游戏兼容", "builtin");
+const customSearch = api.filteredDnsPresets("My Gaming", "custom");
+if (builtinSearch.length !== 1 || builtinSearch[0].id !== "gaming" || customSearch.length !== 1 || customSearch[0].id !== savedDnsPreset.id) {
+  throw new Error("Expected DNS preset browser search and source filters to return matching presets");
+}
+const dnsPresetHtml = api.renderDns();
+for (const marker of ["DNS 预设库", "save-current-dns-preset", "open-dns-preset-import", "export-all-dns-presets", "My Gaming DNS", "dnsPresetKeyword", "DNS 劫持范围", "NTP 与高危端口防火墙", "firewallCustomTcpPorts", "防火墙优先级"]) {
+  if (!dnsPresetHtml.includes(marker)) {
+    throw new Error(`Expected DNS preset library UI to include ${marker}`);
+  }
 }
 
 await writeFile(convertedConfigUrl, `${JSON.stringify(converted, null, 2)}\n`);
+
+// Subscription fetches replace only their associated folder, including after reload.
+const outsideNodes = JSON.stringify(api.getState().nodes);
+documentStub.getElementById("subscriptionNameInput").value = "Test Airport";
+documentStub.getElementById("subscriptionUrlInput").value = "https://example.com/sub";
+let subscriptionBody = "trojan://pass@one.example:443#Sub-One\ntrojan://pass@old.example:443#Sub-Old";
+context.fetch = async () => ({ ok: true, text: async () => subscriptionBody });
+await api.fetchSubscriptionFromInputs();
+let subscriptionState = api.getState();
+const subscription = subscriptionState.subscriptions.find((sub) => sub.url === "https://example.com/sub");
+const subscriptionFolder = subscriptionState.nodeFolders.find((folder) => folder.id === subscription?.folderId);
+if (subscriptionFolder?.name !== "Test Airport" || subscriptionState.nodes.filter((node) => node.folderId === subscriptionFolder.id).length !== 2) {
+  throw new Error("Expected first fetch to save a subscription and create its named folder");
+}
+const firstNode = subscriptionState.nodes.find((node) => node.subscriptionTag === "Sub-One");
+subscriptionBody = "trojan://newpass@new.example:443#Sub-One\ntrojan://pass@two.example:443#Sub-Two";
+await api.fetchSubscriptionById(subscription.id);
+subscriptionState = api.getState();
+const refreshedNodes = subscriptionState.nodes.filter((node) => node.folderId === subscriptionFolder.id);
+if (refreshedNodes.length !== 2 || refreshedNodes.some((node) => node.tag === "Sub-Old") ||
+    !refreshedNodes.some((node) => node.id === firstNode.id && node.server === "new.example" && node.password === "newpass")) {
+  throw new Error("Expected refresh to replace stale nodes and update retained nodes without duplication");
+}
+if (JSON.stringify(subscriptionState.nodes.filter((node) => node.folderId !== subscriptionFolder.id)) !== outsideNodes) {
+  throw new Error("Expected subscription refresh to preserve nodes outside its folder");
+}
+const beforeFailedFetch = JSON.stringify(subscriptionState);
+subscriptionBody = "<html>Invalid subscription</html>";
+await api.fetchSubscriptionById(subscription.id);
+if (JSON.stringify(api.getState()) !== beforeFailedFetch) throw new Error("Invalid subscription erased existing state");
+context.fetch = async () => { throw new Error("Network failure"); };
+await api.fetchSubscriptionById(subscription.id);
+if (JSON.stringify(api.getState()) !== beforeFailedFetch) throw new Error("Failed fetch erased existing state");
+
+context.fetch = async () => ({ ok: true, text: async () => "trojan://pass@other.example:443#Sub-One" });
+documentStub.getElementById("subscriptionUrlInput").value = "https://example.com/other-sub";
+await api.fetchSubscriptionFromInputs();
+const otherSubscription = api.getState().subscriptions.find((sub) => sub.url === "https://example.com/other-sub");
+if (otherSubscription.folderId === subscription.folderId) throw new Error("Same-name subscriptions must have separate folders");
+
+vm.runInNewContext(source, context, { filename: "app.js" });
+const reloadedApi = context.window.__SINGBOX_WEBCONFIG_TEST_API__;
+await reloadedApi.fetchSubscriptionById(subscription.id);
+const reloadedState = reloadedApi.getState();
+if (reloadedState.nodeFolders.length !== subscriptionState.nodeFolders.length + 1 ||
+    reloadedState.nodes.filter((node) => node.folderId === subscription.folderId).length !== 1 ||
+    reloadedState.nodes.filter((node) => node.folderId === otherSubscription.folderId).length !== 1) {
+  throw new Error("Expected persisted subscription folder association to survive reload and isolate refreshes");
+}
+
+reloadedApi.updateSettings({ enableTun: true, tunStack: "system", tunMultiQueue: true, enableCacheFile: true, cacheBufferSize: "4MB", cacheFlushInterval: "5m" });
+const config114 = reloadedApi.buildConfig();
+const tun114 = config114.inbounds.find((inbound) => inbound.type === "tun");
+if (tun114?.stack !== "system" || "multi_queue" in tun114) {
+  throw new Error("Expected 1.14 target to keep TUN stack and omit 1.15-only multi_queue");
+}
+if ("buffer_size" in config114.experimental.cache_file || "flush_interval" in config114.experimental.cache_file) {
+  throw new Error("Expected 1.14 target to omit 1.15-only cache_file fields");
+}
+
+reloadedApi.updateMeta({ version: "1.15.x" });
+const config115 = reloadedApi.buildConfig();
+const tun115 = config115.inbounds.find((inbound) => inbound.type === "tun");
+if (!tun115 || "stack" in tun115 || tun115.multi_queue !== true) {
+  throw new Error("Expected 1.15 target to drop deprecated TUN stack and emit multi_queue");
+}
+if (config115.experimental.cache_file.buffer_size !== "4MB" || config115.experimental.cache_file.flush_interval !== "5m") {
+  throw new Error("Expected 1.15 target to emit cache_file buffer_size and flush_interval");
+}
+if (reloadedApi.validateConfig(config115).some((warning) => warning.includes("stack"))) {
+  throw new Error("Expected generated 1.15 config not to trigger TUN stack deprecation warning");
+}
+if (!reloadedApi.validateConfig({ ...config115, inbounds: [{ ...tun115, stack: "gvisor" }] }).some((warning) => warning.includes("stack"))) {
+  throw new Error("Expected 1.15 validation to flag deprecated TUN stack");
+}
+
+const dnsGraph = reloadedApi.buildDnsGraph(config115);
+const graphIds = new Set(dnsGraph.nodes.map((node) => node.id));
+for (const server of config115.dns.servers) {
+  if (!graphIds.has(`server:${server.tag}`)) throw new Error(`Expected DNS graph to include server ${server.tag}`);
+}
+if (!graphIds.has("entry:hijack") || !graphIds.has("rule:final")) {
+  throw new Error("Expected DNS graph to include hijack-dns entry and final rule");
+}
+if (!dnsGraph.edges.some((edge) => edge.from === "rule:final" && edge.to === `server:${config115.dns.final}`)) {
+  throw new Error("Expected DNS graph final rule to point at dns.final");
+}
+if (!dnsGraph.edges.some((edge) => edge.kind === "bootstrap" && edge.to === "server:hosts_fix")) {
+  throw new Error("Expected DNS graph to draw domain_resolver bootstrap edges");
+}
+if (!dnsGraph.edges.every((edge) => graphIds.has(edge.from) && graphIds.has(edge.to))) {
+  throw new Error("Expected DNS graph edges to reference existing nodes");
+}
+if (!reloadedApi.renderLabs().includes("<svg")) throw new Error("Expected labs page to render the DNS graph SVG");
+reloadedApi.updateSettings({ enableDns: false });
+if (reloadedApi.buildDnsGraph(reloadedApi.buildConfig()) !== null) throw new Error("Expected no DNS graph when DNS is disabled");
 
 console.log("smoke test passed");

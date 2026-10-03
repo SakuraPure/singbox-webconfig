@@ -5,6 +5,7 @@
   const ALL_NODES_FOLDER = "all";
   const UNCATEGORIZED_FOLDER = "uncategorized";
   const RULESET_HUB_URL = "https://github.com/GUI-for-Cores/Ruleset-Hub/releases/download/latest/sing-full.json";
+  const RULESET_HUB_FETCH_TIMEOUT = 10000;
   const RULESET_HUB_PAGE_SIZE = 12;
   const BUILTIN_RULESET_HUB = {
     geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/",
@@ -45,6 +46,8 @@
   const DEFAULT_RULESET_HUB = window.__RULESET_HUB_DATA__ && Array.isArray(window.__RULESET_HUB_DATA__.list)
     ? window.__RULESET_HUB_DATA__
     : BUILTIN_RULESET_HUB;
+  const RULE_REORDER_LONG_PRESS_MS = 450;
+  const RULE_REORDER_MOVE_THRESHOLD = 8;
 
   const views = [
     { id: "overview", label: "总览", icon: "⌂", title: "工作台", eyebrow: "配置总览" },
@@ -52,7 +55,10 @@
     { id: "subscriptions", label: "订阅", icon: "⇣", title: "订阅链接", eyebrow: "来源管理" },
     { id: "groups", label: "分流组", icon: "◎", title: "分流组", eyebrow: "selector 与 urltest" },
     { id: "rules", label: "规则", icon: "☷", title: "规则与规则集", eyebrow: "可视化路由" },
-    { id: "settings", label: "设置", icon: "⚙", title: "高级设置", eyebrow: "入站、DNS 与实验功能" },
+    { id: "dns", label: "DNS", icon: "◇", title: "DNS 架构", eyebrow: "服务器与解析规则" },
+    { id: "wiki", label: "Wiki", icon: "?", title: "配置 Wiki", eyebrow: "概念、字段与排错" },
+    { id: "labs", label: "实验室", icon: "⚗", title: "实验室", eyebrow: "实验性功能" },
+    { id: "settings", label: "设置", icon: "⚙", title: "高级设置", eyebrow: "入站与实验功能" },
   ];
 
   const outboundTypes = [
@@ -64,7 +70,13 @@
     { value: "tuic", label: "TUIC" },
     { value: "socks", label: "SOCKS" },
     { value: "http", label: "HTTP" },
+    { value: "anytls", label: "AnyTLS" },
+    { value: "mieru", label: "Mieru" },
   ];
+
+  // 这些协议在 sing-box 中强制要求 TLS（缺 tls 会在启动时报 TLS required），
+  // 定义在此处以保证初始 normalizeState() 时已初始化。
+  const tlsRequiredProtocols = new Set(["trojan", "hysteria2", "tuic", "anytls"]);
 
   const strategyOptions = [
     { value: "prefer_ipv4", label: "prefer_ipv4" },
@@ -72,6 +84,167 @@
     { value: "ipv4_only", label: "ipv4_only" },
     { value: "ipv6_only", label: "ipv6_only" },
   ];
+
+  const DNS_PRESET_RULESETS = [
+    { type: "geosite", name: "private" },
+    { type: "geosite", name: "cn" },
+    { type: "geosite", name: "category-ads-all" },
+    { type: "geosite", name: "category-doh" },
+    { type: "geosite", name: "category-httpdns-cn" },
+  ];
+
+  const DNS_PRESET_SCHEMA = "singbox-webconfig-dns-preset";
+  const DNS_PRESET_VERSION = 1;
+  const DNS_PRESET_SETTING_KEYS = [
+    "enableDns", "dnsStrategy", "localDns", "remoteDns", "backupDns", "dnsFinal", "defaultDomainResolver",
+    "dnsRemoteDetour", "dnsBackupDetour", "dnsRemoteDomainResolver", "dnsBackupDomainResolver", "dnsBackupEnabled",
+    "dnsUseArchitectureRules", "enableDnsHosts", "dnsHosts",
+    "dnsTimeout", "dnsCacheCapacity", "dnsOptimistic", "dnsOptimisticTimeout", "dnsRejectIpv6", "dnsRejectQueryTypes",
+    "dnsRejectNonAddressQueries", "dnsLocalRuleSets", "dnsFakeIpRuleSets", "dnsRejectRuleSets", "dnsEvaluateRuleSets",
+    "dnsResponseRejectPrivate", "dnsOfflineFakeIpFallback", "dnsFakeIpAddressOnly", "fakeIpRewriteTtl", "fakeIp", "fakeIpV4",
+    "fakeIpV6", "dnsHijack", "blockQuic", "blockDnsPorts", "dnsBypassPorts", "blockKnownDnsBypass", "dnsBypassRuleSets",
+    "stunMode", "stunDetour", "stunPorts", "privateDirect", "fakeIpRoute", "enableRouteOptions", "enableResolveAction",
+    "dnsHijackMode", "ntpRouteMode", "ntpRouteOutbound", "enableNtp", "ntpServer", "ntpInterval", "ntpDetour", "ntpDomainResolver",
+    "enableHighRiskFirewall", "firewallBlockBt", "firewallBlockBackdoor", "firewallBlockVpn", "firewallCustomTcpPorts",
+    "firewallCustomUdpPorts", "firewallScope",
+    "enableTun", "autoRoute", "strictRoute", "endpointIndependentNat", "tunUdpTimeout", "sniff", "enableCacheFile",
+    "storeFakeIp", "storeDns",
+  ];
+  const DNS_PRESET_RULESET_SETTING_KEYS = [
+    "dnsLocalRuleSets",
+    "dnsFakeIpRuleSets",
+    "dnsRejectRuleSets",
+    "dnsEvaluateRuleSets",
+    "dnsBypassRuleSets",
+  ];
+
+  const DNS_PRESETS = {
+    strict: {
+      name: "严格防泄漏",
+      badge: "STRICT",
+      description: "国内 DoH 直连，其他地址查询默认 Fake-IP；阻断已知 DoH/HTTPDNS、DoT、mDNS、STUN/DTLS 和 QUIC。",
+      points: ["未知国外域名不进行真实解析", "DNS 与规则集远程连接只走 DNS-PROXY", "牺牲部分游戏、语音和新记录类型兼容性"],
+      settings: {
+        enableDns: true,
+        dnsStrategy: "ipv4_only",
+        localDns: "https://dns.alidns.com/dns-query",
+        remoteDns: "https://cloudflare-dns.com/dns-query",
+        backupDns: "https://dns.google/dns-query",
+        dnsFinal: "fakeip",
+        defaultDomainResolver: "ggdns",
+        dnsRemoteDetour: "DNS-PROXY",
+        dnsBackupDetour: "DNS-PROXY",
+        dnsRemoteDomainResolver: "hosts_fix",
+        dnsBackupDomainResolver: "hosts_fix",
+        dnsBackupEnabled: true,
+        enableDnsHosts: true,
+        dnsHosts: "dns.alidns.com=223.5.5.5,223.6.6.6; cloudflare-dns.com=1.1.1.1,1.0.0.1; dns.google=8.8.8.8,8.8.4.4",
+        dnsTimeout: "5s",
+        dnsRejectIpv6: true,
+        dnsRejectQueryTypes: "SVCB, HTTPS, PTR",
+        dnsRejectNonAddressQueries: true,
+        dnsLocalRuleSets: "geosite-private, geosite-cn",
+        dnsFakeIpRuleSets: "",
+        dnsRejectRuleSets: "geosite-category-ads-all, geosite-category-doh, geosite-category-httpdns-cn",
+        dnsEvaluateRuleSets: "",
+        dnsResponseRejectPrivate: false,
+        dnsOfflineFakeIpFallback: false,
+        dnsFakeIpAddressOnly: true,
+        fakeIp: true,
+        fakeIpRoute: true,
+        dnsHijack: true,
+        dnsHijackMode: "both",
+        blockDnsPorts: true,
+        dnsBypassPorts: "853, 5353",
+        blockKnownDnsBypass: true,
+        dnsBypassRuleSets: "geosite-category-doh, geosite-category-httpdns-cn",
+        stunMode: "reject",
+        stunDetour: "DNS-PROXY",
+        blockQuic: true,
+        enableTun: true,
+        autoRoute: true,
+        strictRoute: true,
+        enableCacheFile: true,
+        storeDns: true,
+        storeFakeIp: true,
+        enableNtp: true,
+        ntpRouteMode: "direct",
+        ntpRouteOutbound: "DIRECT",
+        ntpDetour: "DIRECT",
+        ntpDomainResolver: "local-dns",
+        enableHighRiskFirewall: true,
+        firewallBlockBt: true,
+        firewallBlockBackdoor: true,
+        firewallBlockVpn: true,
+        firewallCustomTcpPorts: "",
+        firewallCustomUdpPorts: "",
+        firewallScope: "after_user",
+      },
+    },
+    gaming: {
+      name: "游戏兼容",
+      badge: "GAMING",
+      description: "国内 DoH 直连，其他域名经代理 DoH 返回真实 IP；STUN/DTLS 强制走代理，不依赖游戏规则。",
+      points: ["关闭 Fake-IP，兼容游戏平台、语音和真实 IP 校验", "保留 SVCB/HTTPS/TXT/SRV 等查询类型", "STUN 看到代理出口 IP，节点必须支持 UDP"],
+      settings: {
+        enableDns: true,
+        dnsStrategy: "prefer_ipv4",
+        localDns: "https://dns.alidns.com/dns-query",
+        remoteDns: "https://cloudflare-dns.com/dns-query",
+        backupDns: "https://dns.google/dns-query",
+        dnsFinal: "ggdns",
+        defaultDomainResolver: "ggdns",
+        dnsRemoteDetour: "DNS-PROXY",
+        dnsBackupDetour: "DNS-PROXY",
+        dnsRemoteDomainResolver: "hosts_fix",
+        dnsBackupDomainResolver: "hosts_fix",
+        dnsBackupEnabled: true,
+        enableDnsHosts: true,
+        dnsHosts: "dns.alidns.com=223.5.5.5,223.6.6.6; cloudflare-dns.com=1.1.1.1,1.0.0.1; dns.google=8.8.8.8,8.8.4.4",
+        dnsTimeout: "5s",
+        dnsRejectIpv6: false,
+        dnsRejectQueryTypes: "",
+        dnsRejectNonAddressQueries: false,
+        dnsLocalRuleSets: "geosite-private, geosite-cn",
+        dnsFakeIpRuleSets: "",
+        dnsRejectRuleSets: "geosite-category-ads-all, geosite-category-doh, geosite-category-httpdns-cn",
+        dnsEvaluateRuleSets: "",
+        dnsResponseRejectPrivate: false,
+        dnsOfflineFakeIpFallback: false,
+        dnsFakeIpAddressOnly: true,
+        fakeIp: false,
+        fakeIpRoute: false,
+        dnsHijack: true,
+        dnsHijackMode: "both",
+        blockDnsPorts: true,
+        dnsBypassPorts: "853, 5353",
+        blockKnownDnsBypass: true,
+        dnsBypassRuleSets: "geosite-category-doh, geosite-category-httpdns-cn",
+        stunMode: "proxy",
+        stunDetour: "DNS-PROXY",
+        blockQuic: false,
+        enableTun: true,
+        autoRoute: true,
+        strictRoute: true,
+        endpointIndependentNat: true,
+        enableCacheFile: true,
+        storeDns: true,
+        storeFakeIp: false,
+        enableNtp: true,
+        ntpRouteMode: "direct",
+        ntpRouteOutbound: "DIRECT",
+        ntpDetour: "DIRECT",
+        ntpDomainResolver: "local-dns",
+        enableHighRiskFirewall: true,
+        firewallBlockBt: true,
+        firewallBlockBackdoor: true,
+        firewallBlockVpn: true,
+        firewallCustomTcpPorts: "",
+        firewallCustomUdpPorts: "",
+        firewallScope: "after_user",
+      },
+    },
+  };
 
   const utlsFingerprintOptions = [
     ["", "关闭"],
@@ -152,13 +325,6 @@
     },
   ];
 
-  const defaultLocalRuleSetPaths = {
-    "geosite-cn": "geosite-cn.srs",
-    "geoip-cn": "geoip-cn.srs",
-    "geosite-category-ads-all": "geosite-category-ads-all.srs",
-    "geosite-geolocation-!cn": "geosite-geolocation-!cn.srs",
-  };
-
   function createDefaultState() {
     return {
       meta: {
@@ -173,12 +339,16 @@
         selectedNodeIds: [],
         rulesetHubKeyword: "",
         rulesetHubPage: 1,
+        dnsPresetKeyword: "",
+        dnsPresetSource: "all",
+        dnsGraphFocus: "",
       },
       nodes: [],
       nodeFolders: [],
       subscriptions: [],
       savedConfigs: [],
       savedTemplates: [],
+      savedDnsPresets: [],
       rulesetHub: clone(DEFAULT_RULESET_HUB),
       groups: [
         {
@@ -192,6 +362,7 @@
           interval: "10m",
           tolerance: 50,
           interruptExistConnections: false,
+          allowDirectFallback: true,
           enabled: true,
         },
         {
@@ -205,6 +376,7 @@
           interval: "",
           tolerance: 50,
           interruptExistConnections: true,
+          allowDirectFallback: true,
           enabled: true,
         },
         {
@@ -218,6 +390,7 @@
           interval: "",
           tolerance: 50,
           interruptExistConnections: true,
+          allowDirectFallback: true,
           enabled: true,
         },
         {
@@ -231,6 +404,7 @@
           interval: "",
           tolerance: 50,
           interruptExistConnections: true,
+          allowDirectFallback: true,
           enabled: true,
         },
       ],
@@ -291,6 +465,7 @@
         mixedPort: 7890,
         enableTun: true,
         tunStack: "mixed",
+        tunMultiQueue: false,
         tunMtu: 9000,
         strictRoute: true,
         autoRoute: true,
@@ -300,16 +475,20 @@
         sniff: true,
         enableDns: true,
         dnsStrategy: "prefer_ipv4",
-        localDns: "https://dns.alidns.com/dns-query",
-        remoteDns: "tls://8.8.8.8",
+        localDns: "local",
+        remoteDns: "https://dns.google/dns-query",
+        backupDns: "https://cloudflare-dns.com/dns-query",
         bootstrapDns: "223.5.5.5",
-        dnsFinal: "remote",
-        defaultDomainResolver: "bootstrap",
-        ruleSetMode: "offline",
-        localRuleSetBasePath: "rule-set",
-        enableRemoteRuleSets: false,
+        dnsFinal: "ggdns",
+        defaultDomainResolver: "local-dns",
+        dnsRemoteDetour: "PROXY",
+        dnsBackupDetour: "PROXY",
+        dnsRemoteDomainResolver: "hosts_fix",
+        dnsBackupDomainResolver: "hosts_fix",
+        dnsBackupEnabled: true,
+        dnsUseArchitectureRules: true,
         enableDnsHosts: true,
-        dnsHosts: "dns.google=8.8.8.8,8.8.4.4",
+        dnsHosts: "dns.google=8.8.8.8,8.8.4.4; cloudflare-dns.com=1.1.1.1,1.0.0.1",
         dnsTimeout: "3s",
         dnsCacheCapacity: 16384,
         dnsOptimistic: true,
@@ -317,13 +496,27 @@
         dnsRejectIpv6: false,
         dnsRejectQueryTypes: "SVCB, HTTPS, PTR",
         dnsRejectNonAddressQueries: false,
+        dnsLocalRuleSets: "private, geosite-cn, geoip-cn, cn, microsoft-cn, apple-cn, games-cn",
+        dnsFakeIpRuleSets: "geosite-geolocation-!cn, google, fcm, android, proxy, gfw, ai",
+        dnsRejectRuleSets: "geosite-category-ads-all, httpDNS, DNSreject, ads",
+        dnsEvaluateRuleSets: "games, networktest, fakeip-filter",
+        dnsResponseRejectPrivate: true,
+        dnsOfflineFakeIpFallback: true,
+        dnsFakeIpAddressOnly: true,
         fakeIpRewriteTtl: 300,
         fakeIp: true,
         fakeIpV4: "198.18.0.0/15",
         fakeIpV6: "fc00::/18",
         dnsHijack: true,
+        dnsHijackMode: "both",
         blockQuic: true,
         blockDnsPorts: true,
+        dnsBypassPorts: "853, 5353",
+        blockKnownDnsBypass: false,
+        dnsBypassRuleSets: "geosite-category-doh, geosite-category-httpdns-cn",
+        stunMode: "reject",
+        stunDetour: "PROXY",
+        stunPorts: "3478, 5349, 5350, 19302, 10000",
         blockWebRtc: true,
         privateDirect: true,
         fakeIpRoute: true,
@@ -340,9 +533,22 @@
         enableCacheFile: true,
         storeFakeIp: true,
         storeDns: true,
+        cacheBufferSize: "",
+        cacheFlushInterval: "",
         enableNtp: true,
         ntpServer: "time.apple.com",
         ntpInterval: "30m",
+        ntpDetour: "DIRECT",
+        ntpDomainResolver: "local-dns",
+        ntpRouteMode: "direct",
+        ntpRouteOutbound: "DIRECT",
+        enableHighRiskFirewall: true,
+        firewallBlockBt: true,
+        firewallBlockBackdoor: true,
+        firewallBlockVpn: true,
+        firewallCustomTcpPorts: "",
+        firewallCustomUdpPorts: "",
+        firewallScope: "after_user",
         autoDetectInterface: true,
       },
     };
@@ -353,6 +559,19 @@
   let currentGroupId = null;
   let currentRuleId = null;
   let currentRuleSetId = null;
+  const ruleReorderState = {
+    pointerId: null,
+    ruleId: "",
+    row: null,
+    startX: 0,
+    startY: 0,
+    timer: null,
+    active: false,
+    dropIndex: null,
+    dropRow: null,
+    dropPosition: "after",
+    suppressClick: false,
+  };
 
   const els = {
     navList: document.getElementById("navList"),
@@ -367,9 +586,13 @@
     copyButton: document.getElementById("copyButton"),
     formatButton: document.getElementById("formatButton"),
     downloadButton: document.getElementById("downloadButton"),
+    downloadAndroidButton: document.getElementById("downloadAndroidButton"),
+    downloadIosButton: document.getElementById("downloadIosButton"),
     resetButton: document.getElementById("resetButton"),
     fileInput: document.getElementById("fileInput"),
     stateInput: document.getElementById("stateInput"),
+    dnsPresetInput: document.getElementById("dnsPresetInput"),
+    rulesetHubInput: document.getElementById("rulesetHubInput"),
     importStateButton: document.getElementById("importStateButton"),
     exportStateButton: document.getElementById("exportStateButton"),
     collapsePreviewButton: document.getElementById("collapsePreviewButton"),
@@ -400,6 +623,7 @@
   }
 
   function render() {
+    cancelRuleReorder();
     renderNavigation();
     renderCurrentView();
     refreshPreview();
@@ -436,6 +660,7 @@
 
     bindPanelEvents(active.id);
     els.contentGrid.classList.toggle("preview-collapsed", state.ui.previewCollapsed);
+    els.contentGrid.classList.toggle("wiki-view", active.id === "wiki" || active.id === "labs");
   }
 
   function getPanelHtml(panelId) {
@@ -444,6 +669,9 @@
     if (panelId === "subscriptions") return renderSubscriptions();
     if (panelId === "groups") return renderGroups();
     if (panelId === "rules") return renderRules();
+    if (panelId === "dns") return renderDns();
+    if (panelId === "wiki") return renderWiki();
+    if (panelId === "labs") return renderLabs();
     if (panelId === "settings") return renderSettings();
     return "";
   }
@@ -471,10 +699,11 @@
             ${textField("配置名称", "meta.name", state.meta.name)}
             ${textField("备注", "meta.remark", state.meta.remark)}
             ${selectField("目标版本", "meta.version", state.meta.version, [
+              ["1.15.x", "1.15.x（alpha）"],
               ["1.14+", "1.14+ 推荐"],
               ["1.13+", "1.13+"],
               ["1.12+", "1.12+"],
-            ])}
+            ], "", "1.15.x 会省略已弃用的 TUN stack，并开放 multi_queue、cache file 写缓冲等 1.15 字段。")}
             ${selectField("默认出站", "settings.finalOutbound", state.settings.finalOutbound, outboundTargetOptions())}
           </div>
         </section>
@@ -557,7 +786,7 @@
             </div>
           </div>
           <div class="data-list">
-            ${nodeTags.length ? tagsRow("节点", nodeTags) : emptyState("还没有节点。可以导入 ss/vmess/vless/trojan/hysteria2/tuic 分享链接。")}
+            ${nodeTags.length ? tagsRow("节点", nodeTags) : emptyState("还没有节点。可以导入 ss/vmess/vless/trojan/hysteria2/tuic/anytls 分享链接。")}
             ${enabledGroups.length ? tagsRow("分流组", enabledGroups) : emptyState("还没有启用的分流组。")}
           </div>
         </section>
@@ -708,7 +937,7 @@
               <div class="field">
                 <label for="importText">导入文本</label>
                 <textarea id="importText" placeholder="支持分享链接、base64 订阅、sing-box JSON、mihomo/Clash YAML"></textarea>
-                <small>可粘贴 ss/vmess/vless/trojan/hysteria2/tuic 链接，或包含 proxies: 的 mihomo YAML。浏览器无法跨域抓取的订阅，可以先复制订阅内容再粘贴。</small>
+                <small>可粘贴 ss/vmess/vless/trojan/hysteria2/tuic/anytls 链接，或包含 proxies: 的 mihomo YAML（anytls 会自动补上 TLS）。浏览器无法跨域抓取的订阅，可以先复制订阅内容再粘贴。</small>
               </div>
               <div class="button-row" style="margin-top: 12px;">
                 <button class="primary-button" data-action="import-text">导入文本</button>
@@ -746,7 +975,7 @@
           <div class="section-heading">
             <div>
               <h3>订阅来源</h3>
-              <p>订阅链接会保存在工坊状态中；可尝试浏览器抓取，失败时请粘贴订阅返回内容。</p>
+              <p>抓取后自动存入订阅同名文件夹；再次抓取会覆盖该文件夹中的全部节点。抓取失败或内容无法识别时保留原节点。</p>
             </div>
             <button class="primary-button" data-action="add-subscription">新增订阅</button>
           </div>
@@ -814,6 +1043,7 @@
               </div>
               <div class="button-row ruleset-hub-actions">
                 <button class="ghost-button" data-action="update-ruleset-hub">更新中心</button>
+                <button class="ghost-button" data-action="open-ruleset-hub-file">导入 JSON</button>
                 <div class="button-row" id="rulesetHubPager">
                   ${renderRulesetHubPager()}
                 </div>
@@ -839,7 +1069,7 @@
           <div class="section-heading">
             <div>
               <h3>路由规则</h3>
-              <p>规则按顺序匹配，可上下移动。sing-box 1.11+ 会使用 action 字段。</p>
+              <p>规则按顺序匹配，可用箭头或长按规则行拖动排序。sing-box 1.11+ 会使用 action 字段。</p>
             </div>
             <button class="primary-button" data-action="open-rule-dialog">新增规则</button>
           </div>
@@ -882,6 +1112,519 @@
     `;
   }
 
+  function renderDns() {
+    const dns = state.settings.enableDns ? buildDns() : { servers: [], rules: [] };
+    const activeTags = activeRuleSetTags();
+    const architectureEnabled = state.settings.dnsUseArchitectureRules !== false;
+    return `
+      <div class="section-stack">
+        <section>
+          <div class="section-heading">
+            <div>
+              <h3>DNS 预设库</h3>
+              <p>浏览内置方案或保存当前 DNS 配置；预设只覆盖 DNS/TUN 联动，不包含节点凭据和普通路由规则。</p>
+            </div>
+            <div class="button-row">
+              <button class="ghost-button" data-action="open-dns-preset-import">导入预设</button>
+              <button class="ghost-button" data-action="export-all-dns-presets" ${state.savedDnsPresets.length ? "" : "disabled"}>导出全部自定义</button>
+            </div>
+          </div>
+          <div class="dns-preset-save-panel">
+            <div class="field">
+              <label for="dnsPresetNameInput">预设名称</label>
+              <input id="dnsPresetNameInput" type="text" placeholder="例如 家庭网络 / 公司网络" maxlength="80" />
+            </div>
+            <div class="field dns-preset-description-field">
+              <label for="dnsPresetDescriptionInput">说明</label>
+              <input id="dnsPresetDescriptionInput" type="text" placeholder="记录适用网络、取舍或节点要求" maxlength="500" />
+            </div>
+            <button class="primary-button" data-action="save-current-dns-preset">保存当前 DNS</button>
+          </div>
+          <div class="dns-preset-browser">
+            <div class="field">
+              <label for="dnsPresetKeyword">搜索预设</label>
+              <input id="dnsPresetKeyword" type="search" value="${escapeAttr(state.ui.dnsPresetKeyword || "")}" placeholder="名称、说明、Fake-IP、STUN…" data-bind="ui.dnsPresetKeyword" />
+            </div>
+            ${selectField("来源", "ui.dnsPresetSource", state.ui.dnsPresetSource || "all", [
+              ["all", "全部来源"],
+              ["builtin", "内置预设"],
+              ["custom", "我的预设"],
+            ])}
+            <div class="dns-preset-browser-summary">
+              <span id="dnsPresetLibrarySummary">${escapeHtml(dnsPresetLibrarySummary())}</span>
+              <button class="ghost-button" data-action="clear-dns-preset-search">清除筛选</button>
+            </div>
+          </div>
+          <div class="dns-preset-grid" id="dnsPresetGrid">
+            ${renderDnsPresetLibrary()}
+          </div>
+          <div class="inline-help" style="margin-top: 12px;">
+            内置预设会在规则页补入所需 remote 规则集，并通过 DNS-PROXY 下载。所有规则集始终按规则页中选择的 remote、local 或 inline 类型原样生成。
+          </div>
+        </section>
+
+        <section>
+          <div class="section-heading">
+            <div>
+              <h3>运行策略</h3>
+              <p>这里控制 DNS 是否启用、默认服务器、缓存和远程规则集下载出站。</p>
+            </div>
+          </div>
+          <div class="field-grid three">
+            ${checkboxField("启用 DNS", "settings.enableDns", state.settings.enableDns, "", "使用 sing-box 内置 DNS 处理解析。")}
+            ${selectField("解析策略", "settings.dnsStrategy", state.settings.dnsStrategy, strategyOptions.map((item) => [item.value, item.label]), "", "控制默认返回 IPv4、IPv6 或二者的优先级。")}
+            ${selectField("默认 DNS", "settings.dnsFinal", state.settings.dnsFinal, dnsServerTargetOptions(), "", "所有 DNS 规则未命中时使用的服务器 tag。")}
+            ${selectField("域名解析器", "settings.defaultDomainResolver", state.settings.defaultDomainResolver, dnsServerTargetOptions(true), "", "路由规则需要解析域名时使用的 DNS 服务器。")}
+            ${textField("DNS 超时", "settings.dnsTimeout", state.settings.dnsTimeout, "", "", "1.14 的 dns.timeout，单次 DNS 查询等待上限。")}
+            ${numberField("DNS 缓存容量", "settings.dnsCacheCapacity", state.settings.dnsCacheCapacity, "", "1.11+ 的 LRU 缓存容量，低于 1024 会被忽略。")}
+            ${checkboxField("乐观 DNS 缓存", "settings.dnsOptimistic", state.settings.dnsOptimistic, "", "1.14+ 功能，过期缓存先返回旧值并后台刷新。")}
+            ${textField("乐观缓存时长", "settings.dnsOptimisticTimeout", state.settings.dnsOptimisticTimeout, "", "", "过期记录允许被乐观返回的最长时间。")}
+          </div>
+        </section>
+
+        <section>
+          <div class="section-heading">
+            <div>
+              <h3>服务器架构</h3>
+              <p>生成 hosts_fix、local-dns、fakeip、ggdns 与 backup-dns，避免旧版 address/fakeip 字段。</p>
+            </div>
+          </div>
+          ${renderDnsServerCards(dns.servers)}
+          <div class="field-grid three" style="margin-top: 14px;">
+            ${checkboxField("启用 hosts 自举", "settings.enableDnsHosts", state.settings.enableDnsHosts, "", "预置 DoH 域名到 IP，避免解析 DNS 服务器自身时循环。")}
+            ${textareaField("hosts 映射", "settings.dnsHosts", state.settings.dnsHosts, "dns.google=8.8.8.8,8.8.4.4", "", "每行或分号一条，格式为 domain=ip1,ip2。")}
+            ${textField("本地 DNS", "settings.localDns", state.settings.localDns, "", "", "local 表示系统 DNS，也可填 https/tls/udp 地址。")}
+            ${textField("主远程 DNS", "settings.remoteDns", state.settings.remoteDns, "", "", "通常填 DoH/DoT，用于被污染或代理域名。")}
+            ${selectField("主远程 detour", "settings.dnsRemoteDetour", state.settings.dnsRemoteDetour, dnsDetourOptions(), "", "连接主远程 DNS 时使用的出站；DIRECT 会自动不写 detour。")}
+            ${selectField("主远程解析器", "settings.dnsRemoteDomainResolver", state.settings.dnsRemoteDomainResolver, dnsServerTargetOptions(true), "", "解析主远程 DNS 域名本身的服务器，常用 hosts_fix。")}
+            ${checkboxField("启用备用 DNS", "settings.dnsBackupEnabled", state.settings.dnsBackupEnabled, "", "额外生成 backup-dns，方便 final 或手动规则切换。")}
+            ${textField("备用 DNS", "settings.backupDns", state.settings.backupDns, "", "", "默认 Cloudflare DoH，可填其他 1.14 支持的 DNS 地址。")}
+            ${selectField("备用 detour", "settings.dnsBackupDetour", state.settings.dnsBackupDetour, dnsDetourOptions(), "", "连接备用 DNS 时使用的出站。")}
+            ${selectField("备用解析器", "settings.dnsBackupDomainResolver", state.settings.dnsBackupDomainResolver, dnsServerTargetOptions(true), "", "解析备用 DNS 域名本身的服务器。")}
+            ${checkboxField("启用 Fake-IP", "settings.fakeIp", state.settings.fakeIp, "", "生成 type=fakeip DNS server，用假 IP 让路由层接管连接。")}
+            ${textField("Fake-IP IPv4", "settings.fakeIpV4", state.settings.fakeIpV4, "", "", "Fake-IP IPv4 地址池，常用 198.18.0.0/15。")}
+            ${textField("Fake-IP IPv6", "settings.fakeIpV6", state.settings.fakeIpV6, "", "", "Fake-IP IPv6 地址池；不需要 IPv6 时可保留默认。")}
+            ${numberField("Fake-IP TTL", "settings.fakeIpRewriteTtl", state.settings.fakeIpRewriteTtl, "", "写入 DNS route/evaluate action 的 rewrite_ttl 秒数。")}
+          </div>
+        </section>
+
+        <section>
+          <div class="section-heading">
+            <div>
+              <h3>解析规则模板</h3>
+              <p>按 1.14 rule action 生成 route、evaluate、reject 和 match_response 规则。</p>
+            </div>
+          </div>
+          <div class="dns-rule-list">
+            ${dnsRuleTemplateRow("本地域名", state.settings.dnsLocalRuleSets, "route local-dns", "国内、私有和游戏国区域名走本地 DNS。", activeTags)}
+            ${dnsRuleTemplateRow("代理域名", state.settings.dnsFakeIpRuleSets, "route fakeip", "需要代理的域名返回 Fake-IP，并由路由规则接管。", activeTags)}
+            ${dnsRuleTemplateRow("拒绝域名", state.settings.dnsRejectRuleSets, "reject", "广告、httpDNS 和显式拒绝列表直接拒绝。", activeTags)}
+            ${dnsRuleTemplateRow("真实解析检查", state.settings.dnsEvaluateRuleSets, "evaluate ggdns", "先用 ggdns 真实解析，再用 match_response 过滤污染结果。", activeTags)}
+          </div>
+          <div class="field-grid three" style="margin-top: 14px;">
+            ${checkboxField("启用规则模板", "settings.dnsUseArchitectureRules", architectureEnabled, "", "关闭后只保留基础 DNS 服务器和通用拒绝规则。")}
+            ${checkboxField("拒绝 IPv6 DNS", "settings.dnsRejectIpv6", state.settings.dnsRejectIpv6, "", "拒绝 AAAA/IPv6 查询，适合没有稳定 IPv6 的网络。")}
+            ${textField("拒绝查询类型", "settings.dnsRejectQueryTypes", state.settings.dnsRejectQueryTypes, "", "", "拒绝 SVCB/HTTPS/PTR 等容易泄露或影响兼容的类型。")}
+            ${checkboxField("拒绝非 A/AAAA", "settings.dnsRejectNonAddressQueries", state.settings.dnsRejectNonAddressQueries, "", "只允许地址查询，TXT/MX/NS 等会被拒绝。")}
+            ${checkboxField("响应私有 IP 拒绝", "settings.dnsResponseRejectPrivate", state.settings.dnsResponseRejectPrivate, "", "evaluate 后如果返回私有 IP，用 match_response 拒绝污染结果。")}
+            ${checkboxField("无规则集 Fake-IP 兜底", "settings.dnsOfflineFakeIpFallback", state.settings.dnsOfflineFakeIpFallback, "", "规则页没有任何已启用规则集时，让 A/AAAA 走 fakeip。")}
+            ${checkboxField("Fake-IP 仅处理地址查询", "settings.dnsFakeIpAddressOnly", state.settings.dnsFakeIpAddressOnly !== false, "", "为 Fake-IP 规则附加 A/AAAA 条件，避免 TXT/SRV/HTTPS 等记录被错误交给 Fake-IP。")}
+            ${dnsRuleSetPicker("本地解析规则集", "settings.dnsLocalRuleSets", state.settings.dnsLocalRuleSets, "命中后 route 到 local-dns；规则集自身可以是 remote、local 或 inline。")}
+            ${dnsRuleSetPicker("Fake-IP 规则集", "settings.dnsFakeIpRuleSets", state.settings.dnsFakeIpRuleSets, "命中后 route 到 fakeip，仅启用 Fake-IP 时生效。")}
+            ${dnsRuleSetPicker("拒绝规则集", "settings.dnsRejectRuleSets", state.settings.dnsRejectRuleSets, "命中后直接 reject。")}
+            ${dnsRuleSetPicker("真实解析检查规则集", "settings.dnsEvaluateRuleSets", state.settings.dnsEvaluateRuleSets, "命中后使用 ggdns evaluate，再执行响应检查。")}
+          </div>
+        </section>
+
+        <section>
+          <div class="section-heading">
+            <div>
+              <h3>入口与路由联动</h3>
+              <p>这些开关写入 route 规则，用来配合 DNS hijack、Fake-IP 和防泄漏。</p>
+            </div>
+          </div>
+          <div class="field-grid three">
+            ${checkboxField("DNS hijack", "settings.dnsHijack", state.settings.dnsHijack, "", "劫持客户端 DNS 请求到 sing-box DNS。")}
+            ${selectField("DNS 劫持范围", "settings.dnsHijackMode", state.settings.dnsHijackMode || "both", [
+              ["both", "端口 53 或 DNS 协议（推荐）"],
+              ["protocol", "仅 DNS 协议识别"],
+              ["port", "仅目标端口 53"],
+            ], "", "推荐同时覆盖端口 53 与协议识别，避免未被嗅探为 DNS 的传统查询绕过。")}
+            ${checkboxField("阻断 QUIC", "settings.blockQuic", state.settings.blockQuic, "", "阻止 QUIC，让浏览器回退到 HTTPS/TCP。")}
+            ${checkboxField("阻断 DNS 特殊端口", "settings.blockDnsPorts", state.settings.blockDnsPorts, "", "拦截 DoT/mDNS 等绕过内置 DNS 的流量。")}
+            ${textField("DNS 绕过端口", "settings.dnsBypassPorts", state.settings.dnsBypassPorts, "853, 5353", "", "启用特殊端口阻断时拒绝这些端口；53 由 DNS hijack 处理。")}
+            ${checkboxField("阻断已知 DoH/HTTPDNS", "settings.blockKnownDnsBypass", state.settings.blockKnownDnsBypass, "", "在路由层拒绝已启用规则集中的公共 DoH 与 HTTPDNS 服务。")}
+            ${dnsRuleSetPicker("DNS 绕过规则集", "settings.dnsBypassRuleSets", state.settings.dnsBypassRuleSets, "用于路由层 reject，常选 DoH/HTTPDNS 规则集。")}
+            ${selectField("STUN/DTLS 处理", "settings.stunMode", state.settings.stunMode || (state.settings.blockWebRtc ? "reject" : "allow"), [
+              ["reject", "拒绝（严格）"],
+              ["proxy", "强制代理（游戏）"],
+              ["allow", "跟随普通路由"],
+            ], "", "STUN 常暴露公网 IP。游戏模式通过代理处理，要求节点支持 UDP。")}
+            ${selectField("STUN 代理出站", "settings.stunDetour", state.settings.stunDetour, dnsDetourOptions(), "", "STUN/DTLS 选择强制代理时使用的出站，不应选择 DIRECT。")}
+            ${textField("STUN/语音端口", "settings.stunPorts", state.settings.stunPorts, "3478, 5349, 5350, 19302, 10000", "", "与协议识别共同使用，覆盖常见 STUN/TURN、语音与 NAT 检测端口。")}
+            ${checkboxField("私有 IP 直连", "settings.privateDirect", state.settings.privateDirect, "", "局域网和内网地址直接连接。")}
+            ${checkboxField("Fake-IP 网段代理", "settings.fakeIpRoute", state.settings.fakeIpRoute, "", "把 Fake-IP 地址段转发到默认代理。")}
+            ${checkboxField("UDP route-options", "settings.enableRouteOptions", state.settings.enableRouteOptions, "", "给 UDP 启用连接优化和禁用域名反解。")}
+            ${checkboxField("显式 resolve 动作", "settings.enableResolveAction", state.settings.enableResolveAction, "", "在路由链后段显式触发 DNS 解析。")}
+          </div>
+        </section>
+
+        <section>
+          <div class="section-heading">
+            <div>
+              <h3>NTP 与高危端口防火墙</h3>
+              <p>NTP 例外位于 DNS 劫持之后；端口防火墙默认只拦截 BT/PT、后门和 VPN 隧道常用端口。</p>
+            </div>
+          </div>
+          <div class="field-grid three">
+            ${selectField("NTP 路由", "settings.ntpRouteMode", state.settings.ntpRouteMode || "direct", [
+              ["direct", "强制 DIRECT"],
+              ["outbound", "指定出站"],
+              ["follow", "跟随普通路由"],
+            ], "", "同时匹配识别到的 NTP 协议和 UDP/123。")}
+            ${selectField("NTP 路由出站", "settings.ntpRouteOutbound", state.settings.ntpRouteOutbound || "DIRECT", dnsDetourOptions(), "", "仅在 NTP 路由选择“指定出站”时使用。")}
+            ${checkboxField("高危端口防火墙", "settings.enableHighRiskFirewall", state.settings.enableHighRiskFirewall, "", "启用分类端口拒绝规则；不会默认阻断网页、DNS、NTP、QUIC、STUN 或游戏端口。")}
+            ${checkboxField("阻断 BT/PT", "settings.firewallBlockBt", state.settings.firewallBlockBt, "", "拒绝 TCP/UDP 6881-6889。")}
+            ${checkboxField("阻断木马/后门", "settings.firewallBlockBackdoor", state.settings.firewallBlockBackdoor, "", "拒绝一组常见后门监听端口。")}
+            ${checkboxField("阻断 VPN 端口", "settings.firewallBlockVpn", state.settings.firewallBlockVpn, "", "拒绝 OpenVPN、PPTP、L2TP/IPsec、WireGuard 常用端口；会影响合法 VPN 客户端。")}
+            ${textField("自定义 TCP 端口", "settings.firewallCustomTcpPorts", state.settings.firewallCustomTcpPorts, "例如 9000, 10000-10100", "", "支持单端口和 start-end / start:end 范围；留空不追加。")}
+            ${textField("自定义 UDP 端口", "settings.firewallCustomUdpPorts", state.settings.firewallCustomUdpPorts, "例如 9000, 10000-10100", "", "支持单端口和范围；与内置分类自动去重。")}
+            ${selectField("防火墙优先级", "settings.firewallScope", state.settings.firewallScope || "after_user", [
+              ["after_user", "用户规则之后（推荐）"],
+              ["global", "用户规则之前（全局拦截）"],
+            ], "", "推荐模式允许明确的用户规则先放行；全局模式会在私有 IP 和用户规则之前拒绝。")}
+          </div>
+          <div class="inline-help" style="margin-top: 12px;">
+            系统顺序：嗅探 → DNS 劫持 → NTP → DNS/QUIC/STUN 防泄漏 → 私有 IP/Fake-IP → 用户规则 → 高危端口防火墙 → route-options → resolve → final。选择全局拦截时，防火墙会提前到私有 IP 和用户规则之前。
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  function renderDnsPresetLibrary() {
+    const presets = filteredDnsPresets();
+    return presets.length ? presets.map(renderDnsPresetCard).join("") : emptyState("没有匹配的 DNS 预设。可以清除筛选或保存当前配置。");
+  }
+
+  function refreshDnsPresetLibraryPanel() {
+    const summary = document.getElementById("dnsPresetLibrarySummary");
+    const grid = document.getElementById("dnsPresetGrid");
+    if (summary) summary.textContent = dnsPresetLibrarySummary();
+    if (grid) grid.innerHTML = renderDnsPresetLibrary();
+  }
+
+  function renderDnsPresetCard(preset) {
+    const active = dnsPresetMatches(preset);
+    const traits = dnsPresetTraits(preset.settings);
+    const points = preset.points?.length ? preset.points : dnsPresetGeneratedPoints(preset.settings);
+    const updated = preset.source === "custom" && preset.updatedAt ? new Date(preset.updatedAt).toLocaleString() : "";
+    return `
+      <article class="dns-preset-card ${active ? "active" : ""}">
+        <div class="dns-preset-head">
+          <span class="badge ${preset.id === "strict" ? "amber" : preset.source === "custom" ? "green" : "blue"}">${escapeHtml(preset.source === "custom" ? "CUSTOM" : preset.badge || "BUILTIN")}</span>
+          <strong>${escapeHtml(preset.name)}</strong>
+          ${active ? '<span class="badge green">当前</span>' : ""}
+        </div>
+        <p>${escapeHtml(preset.description)}</p>
+        <div class="dns-preset-traits">${traits.map((trait) => `<span>${escapeHtml(trait)}</span>`).join("")}</div>
+        <ul>${points.map((point) => `<li>${escapeHtml(point)}</li>`).join("")}</ul>
+        ${updated ? `<small>更新：${escapeHtml(updated)}</small>` : ""}
+        <div class="button-row dns-preset-actions">
+          <button class="${active ? "ghost-button" : "primary-button"}" data-action="apply-dns-preset" data-preset="${escapeAttr(preset.id)}" ${active ? "disabled" : ""}>${active ? "已应用" : "应用"}</button>
+          <button class="ghost-button" data-action="export-dns-preset" data-id="${escapeAttr(preset.id)}">导出</button>
+          ${preset.source === "custom" ? `<button class="danger-button" data-action="delete-dns-preset" data-id="${escapeAttr(preset.id)}">删除</button>` : ""}
+        </div>
+      </article>
+    `;
+  }
+
+  // Experimental: the DNS diagram is derived from the generated config rather
+  // than from state, so it always matches what the preview will download.
+  function renderLabs() {
+    const graph = buildDnsGraph(buildConfig());
+    const focus = state.ui.dnsGraphFocus || "";
+    return `
+      <section>
+        <div class="section-heading">
+          <div>
+            <h3>DNS 代理架构图 <span class="badge amber">实验性</span></h3>
+            <p>按当前生成的 config.json 绘制：DNS 查询经入口劫持后按顺序匹配 DNS 规则，交给 DNS 服务器，再经 detour 出站。点击任一节点可高亮它的上下游路径。</p>
+          </div>
+          ${focus && graph ? `<div class="button-row"><button class="ghost-button" data-action="focus-dns-graph" data-id="${escapeAttr(focus)}">取消高亮</button></div>` : ""}
+        </div>
+        ${graph ? renderDnsGraphSvg(graph, focus) + renderDnsGraphLegend() : emptyState("DNS 未启用，当前配置不包含 dns 段。可在 DNS 页开启后再查看架构图。")}
+      </section>
+    `;
+  }
+
+  function buildDnsGraph(config) {
+    const dns = config.dns;
+    if (!dns) return null;
+
+    const nodes = [];
+    const edges = [];
+    const add = (column, id, title, detail, tone = "") => nodes.push({ column, id, title, detail, tone });
+    const link = (from, to, kind, label = "") => edges.push({ from, to, kind, label });
+
+    const hijack = (config.route?.rules || []).find((rule) => rule.action === "hijack-dns");
+    for (const inbound of config.inbounds || []) {
+      const id = `in:${inbound.tag || inbound.type}`;
+      add("entry", id, inbound.tag || inbound.type, inbound.type === "tun" ? "tun · 接管系统流量" : `${inbound.type} · 代理入站`);
+      link(id, "entry:hijack", "query");
+    }
+    if (hijack) {
+      add("entry", "entry:hijack", "hijack-dns", describeDnsGraphMatch(hijack), "blue");
+    } else {
+      add("entry", "entry:hijack", "未配置 hijack-dns", "DNS 流量不会进入 sing-box DNS 模块", "red");
+    }
+    if (config.route?.default_domain_resolver) {
+      add("entry", "entry:resolver", "出站域名解析", "route.default_domain_resolver");
+      link("entry:resolver", `server:${config.route.default_domain_resolver}`, "resolver");
+    }
+    if (config.ntp?.domain_resolver) {
+      add("entry", "entry:ntp", "NTP 域名解析", `ntp · ${config.ntp.server || ""}`);
+      link("entry:ntp", `server:${config.ntp.domain_resolver}`, "resolver");
+    }
+
+    const rules = dns.rules || [];
+    link("entry:hijack", rules.length ? "rule:0" : "rule:final", "query");
+    rules.forEach((rule, index) => {
+      const action = rule.action || "route";
+      const tone = { reject: "red", evaluate: "amber", route: "blue" }[action] || "";
+      add("rule", `rule:${index}`, `#${index + 1} ${action}${rule.server ? ` → ${rule.server}` : ""}`, describeDnsGraphMatch(rule), tone);
+      if (rule.server) link(`rule:${index}`, `server:${rule.server}`, action === "evaluate" ? "evaluate" : "route");
+      link(`rule:${index}`, index + 1 < rules.length ? `rule:${index + 1}` : "rule:final", "next");
+    });
+    const finalServer = dns.final || dns.servers?.[0]?.tag || "";
+    add("rule", "rule:final", `final → ${finalServer || "未设置"}`, "所有 DNS 规则均未命中时使用", "blue");
+    link("rule:final", `server:${finalServer}`, "route");
+
+    const outboundTags = [];
+    const useOutbound = (tag) => {
+      if (!outboundTags.includes(tag)) outboundTags.push(tag);
+      return `out:${tag}`;
+    };
+    for (const server of dns.servers || []) {
+      const id = `server:${server.tag}`;
+      let detail = server.type;
+      if (server.server) detail = `${server.type} · ${server.server}`;
+      if (server.type === "fakeip") detail = `fakeip · ${[server.inet4_range, server.inet6_range].filter(Boolean).join(" ")}`;
+      if (server.type === "hosts") detail = `hosts · ${Object.keys(server.predefined || {}).length} 个预定义域名`;
+      const leaks = Boolean(server.detour && outboundMayUseDirect(server.detour));
+      add("server", id, server.tag, detail, leaks ? "amber" : "");
+
+      const resolver = typeof server.domain_resolver === "string" ? server.domain_resolver : server.domain_resolver?.server;
+      if (resolver) link(id, `server:${resolver}`, "bootstrap");
+      if (server.server) link(id, useOutbound(server.detour || "DIRECT"), "detour");
+      if (server.type === "fakeip") {
+        const ranges = [server.inet4_range, server.inet6_range].filter(Boolean);
+        const connectRule = (config.route?.rules || []).find((rule) => rule.action === "route" && (rule.ip_cidr || []).some((cidr) => ranges.includes(cidr)));
+        if (connectRule) link(id, useOutbound(connectRule.outbound), "fakeip", "连接");
+      }
+    }
+
+    for (const tag of outboundTags) {
+      const outbound = (config.outbounds || []).find((item) => item.tag === tag);
+      let detail = outbound ? outbound.type : "未找到该出站";
+      if (tag === "DIRECT") detail = "direct · 本机网络直连";
+      else if (outbound?.outbounds) detail = `${outbound.type} · ${outbound.outbounds.length} 个成员`;
+      const tone = !outbound && tag !== "DIRECT" ? "red" : tag !== "DIRECT" && outboundMayUseDirect(tag) ? "amber" : "green";
+      add("outbound", `out:${tag}`, tag, detail, tone);
+    }
+
+    const ids = new Set(nodes.map((node) => node.id));
+    return { nodes, edges: edges.filter((edge) => ids.has(edge.from) && ids.has(edge.to)) };
+  }
+
+  function describeDnsGraphMatch(rule) {
+    if (rule.type === "logical") {
+      return (rule.rules || []).map(describeDnsGraphMatch).join(rule.mode === "and" ? " 且 " : " 或 ");
+    }
+    const skip = new Set(["type", "action", "server", "outbound", "rewrite_ttl", "disable_cache", "client_subnet", "strategy", "timeout", "method", "no_drop"]);
+    const parts = Object.entries(rule)
+      .filter(([key]) => !skip.has(key))
+      .map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(", ") : typeof value === "object" ? JSON.stringify(value) : value}`);
+    return parts.join("；") || "任意查询";
+  }
+
+  function renderDnsGraphSvg(graph, focus) {
+    const columns = {
+      entry: { x: 16, width: 200, title: "入口" },
+      rule: { x: 272, width: 280, title: "DNS 规则（按顺序）" },
+      server: { x: 620, width: 230, title: "DNS 服务器" },
+      outbound: { x: 930, width: 180, title: "出站 detour" },
+    };
+    const nodeHeight = 48;
+    const gap = 16;
+    const top = 44;
+    const width = 1126;
+    const positions = new Map();
+    const rows = {};
+    for (const node of graph.nodes) {
+      const row = rows[node.column] || 0;
+      rows[node.column] = row + 1;
+      const column = columns[node.column];
+      positions.set(node.id, { x: column.x, y: top + row * (nodeHeight + gap), width: column.width });
+    }
+    const height = top + Math.max(...Object.values(rows)) * (nodeHeight + gap) + 8;
+
+    const related = dnsGraphRelated(graph, focus);
+    const dim = (active) => (focus && !active ? " dimmed" : "");
+
+    const edgeSvg = graph.edges
+      .map((edge) => {
+        const from = positions.get(edge.from);
+        const to = positions.get(edge.to);
+        const active = related.has(edge.from) && related.has(edge.to) && (edge.kind !== "next" || edge.from === focus || edge.to === focus);
+        let path;
+        let labelX = 0;
+        let labelY = 0;
+        if (edge.kind === "next") {
+          const x = from.x + 22;
+          path = `M${x},${from.y + nodeHeight} L${x},${to.y - 2}`;
+        } else if (from.x === to.x) {
+          // Same-column links (domain_resolver bootstrap) bulge out to the right.
+          const x = from.x + from.width;
+          const y1 = from.y + nodeHeight / 2;
+          const y2 = to.y + nodeHeight / 2;
+          path = `M${x},${y1} C${x + 44},${y1} ${x + 44},${y2} ${x + 4},${y2}`;
+          labelX = x + 38;
+          labelY = (y1 + y2) / 2;
+        } else {
+          const x1 = from.x + from.width;
+          const y1 = from.y + nodeHeight / 2;
+          const x2 = to.x - 4;
+          const y2 = to.y + nodeHeight / 2;
+          const dx = Math.max(40, (x2 - x1) / 2);
+          path = `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
+          labelX = (x1 + x2) / 2;
+          labelY = (y1 + y2) / 2 - 6;
+        }
+        const label = edge.label ? `<text class="dns-graph-edge-label" x="${labelX}" y="${labelY}" text-anchor="middle">${escapeHtml(edge.label)}</text>` : "";
+        return `<g class="dns-graph-edge kind-${edge.kind}${dim(active)}"><path d="${path}" marker-end="url(#dns-graph-arrow-${edge.kind})" />${label}</g>`;
+      })
+      .join("");
+
+    const nodeSvg = graph.nodes
+      .map((node) => {
+        const { x, y, width: nodeWidth } = positions.get(node.id);
+        const maxUnits = Math.floor((nodeWidth - 20) / 6.4);
+        return `
+          <g class="dns-graph-node tone-${node.tone || "plain"}${node.id === focus ? " focused" : ""}${dim(related.has(node.id))}" data-action="focus-dns-graph" data-id="${escapeAttr(node.id)}">
+            <title>${escapeHtml(`${node.title}\n${node.detail}`)}</title>
+            <rect x="${x}" y="${y}" width="${nodeWidth}" height="${nodeHeight}" rx="7" />
+            <text class="dns-graph-title" x="${x + 10}" y="${y + 19}">${escapeHtml(clipDnsGraphText(node.title, maxUnits - 2))}</text>
+            <text class="dns-graph-detail" x="${x + 10}" y="${y + 37}">${escapeHtml(clipDnsGraphText(node.detail, maxUnits))}</text>
+          </g>
+        `;
+      })
+      .join("");
+
+    const headers = Object.values(columns)
+      .map((column) => `<text class="dns-graph-column" x="${column.x}" y="24">${escapeHtml(column.title)}</text>`)
+      .join("");
+    const markers = ["query", "route", "evaluate", "next", "bootstrap", "resolver", "detour", "fakeip"]
+      .map((kind) => `<marker id="dns-graph-arrow-${kind}" class="kind-${kind}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" /></marker>`)
+      .join("");
+
+    return `
+      <div class="dns-graph-scroll">
+        <svg class="dns-graph" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="DNS 代理架构图">
+          <defs>${markers}</defs>
+          ${headers}
+          ${edgeSvg}
+          ${nodeSvg}
+        </svg>
+      </div>
+    `;
+  }
+
+  // Walks the non-sequential edges both ways so a focused rule shows its
+  // server and outbound, and a focused outbound shows who resolves through it.
+  function dnsGraphRelated(graph, focus) {
+    const related = new Set();
+    if (!focus) return related;
+    related.add(focus);
+    const flowEdges = graph.edges.filter((edge) => edge.kind !== "next");
+    for (const [near, far] of [["from", "to"], ["to", "from"]]) {
+      const queue = [focus];
+      const seen = new Set(queue);
+      while (queue.length) {
+        const current = queue.shift();
+        for (const edge of flowEdges) {
+          if (edge[near] === current && !seen.has(edge[far])) {
+            seen.add(edge[far]);
+            related.add(edge[far]);
+            queue.push(edge[far]);
+          }
+        }
+      }
+    }
+    for (const edge of graph.edges) {
+      if (edge.kind === "next" && (edge.from === focus || edge.to === focus)) {
+        related.add(edge.from);
+        related.add(edge.to);
+      }
+    }
+    return related;
+  }
+
+  function clipDnsGraphText(text, maxUnits) {
+    let units = 0;
+    let result = "";
+    for (const char of String(text || "")) {
+      units += char.charCodeAt(0) > 0x2e80 ? 2 : 1;
+      if (units > maxUnits) return `${result}…`;
+      result += char;
+    }
+    return result;
+  }
+
+  function renderDnsGraphLegend() {
+    return `
+      <div class="dns-graph-legend">
+        <span><i class="kind-route"></i>route 解析</span>
+        <span><i class="kind-evaluate"></i>evaluate 预解析</span>
+        <span><i class="kind-next"></i>未命中 → 下一条</span>
+        <span><i class="kind-bootstrap"></i>domain_resolver 自举</span>
+        <span><i class="kind-detour"></i>DNS 服务器 detour</span>
+        <span><i class="kind-fakeip"></i>Fake-IP 连接路由</span>
+        <span><span class="badge amber">琥珀</span>detour 含 DIRECT 路径</span>
+        <span><span class="badge red">红色</span>拒绝或缺失</span>
+      </div>
+      <p class="dns-graph-note">实验性功能：仅展示 DNS 段、hijack-dns、default_domain_resolver、NTP 解析器与 Fake-IP 路由之间的关系，不代表完整的路由匹配结果。</p>
+    `;
+  }
+
+  function renderWiki() {
+    const wiki = window.__DNS_WIKI_DATA__;
+    if (!wiki || !Array.isArray(wiki.sections)) {
+      return emptyState("DNS Wiki 内容未加载，请确认 dns-wiki.js 与 index.html 位于同一目录。");
+    }
+
+    const toc = wiki.sections
+      .map((section, index) => '<a href="#wiki-' + escapeAttr(section.id) + '"><span>' + String(index + 1).padStart(2, "0") + '</span>' + escapeHtml(section.title) + '</a>')
+      .join("");
+    const sections = wiki.sections
+      .map((section, index) => {
+        const lead = section.lead ? '<p>' + escapeHtml(section.lead) + '</p>' : "";
+        return '<section class="wiki-section" id="wiki-' + escapeAttr(section.id) + '">' +
+          '<div class="wiki-section-heading"><span>' + String(index + 1).padStart(2, "0") + '</span><div>' +
+          '<h3>' + escapeHtml(section.title) + '</h3>' + lead +
+          '</div></div><div class="wiki-body">' + (section.html || "") + '</div></section>';
+      })
+      .join("");
+
+    return '<div class="wiki-shell">' +
+      '<nav class="wiki-toc" aria-label="DNS Wiki 目录"><strong>DNS 配置</strong><span>' + escapeHtml(wiki.version || "") + '</span>' + toc + '</nav>' +
+      '<article class="wiki-document"><header class="wiki-hero">' +
+      '<p class="eyebrow">sing-box 配置知识库</p><h3>' + escapeHtml(wiki.title) + '</h3>' +
+      '<p>' + escapeHtml(wiki.description || "") + '</p>' +
+      '<div class="wiki-meta"><span>' + escapeHtml(wiki.version || "") + '</span><span>更新：' + escapeHtml(wiki.updated || "") + '</span></div>' +
+      '</header>' + sections + '</article></div>';
+  }
+
   function renderSettings() {
     return `
       <div class="section-stack">
@@ -908,11 +1651,13 @@
             ${textField("mixed 监听", "settings.mixedListen", state.settings.mixedListen, "", "", "mixed 入站绑定的本机地址。")}
             ${numberField("mixed 端口", "settings.mixedPort", state.settings.mixedPort, "", "mixed 代理监听端口。")}
             ${checkboxField("启用 TUN", "settings.enableTun", state.settings.enableTun, "", "创建虚拟网卡接管系统流量。")}
-            ${selectField("TUN stack", "settings.tunStack", state.settings.tunStack, [
-              ["mixed", "mixed"],
-              ["system", "system"],
-              ["gvisor", "gvisor"],
-            ], "", "选择 TUN 使用的网络栈。")}
+            ${targetsSingBox115()
+              ? checkboxField("multi_queue", "settings.tunMultiQueue", state.settings.tunMultiQueue, "", "1.15+ 仅 Linux：基于 IFF_MULTI_QUEUE 让吞吐随 CPU 核数扩展。1.15 已弃用 stack，改用 sing-tun 自有网络栈。")
+              : selectField("TUN stack", "settings.tunStack", state.settings.tunStack, [
+                ["mixed", "mixed"],
+                ["system", "system"],
+                ["gvisor", "gvisor"],
+              ], "", "选择 TUN 使用的网络栈。目标版本为 1.15.x 时不再输出。")}
             ${numberField("TUN MTU", "settings.tunMtu", state.settings.tunMtu, "", "虚拟网卡最大包大小，异常时可降到 1500。")}
             ${textField("TUN 地址", "settings.tunAddress", state.settings.tunAddress, "", "", "分配给 TUN 虚拟网卡的地址段。")}
             ${textField("UDP 超时", "settings.tunUdpTimeout", state.settings.tunUdpTimeout, "", "", "UDP 会话无数据后的清理时间。")}
@@ -920,60 +1665,6 @@
             ${checkboxField("strict_route", "settings.strictRoute", state.settings.strictRoute, "", "避免 sing-box 自身连接绕回 TUN。")}
             ${checkboxField("endpoint_independent_nat", "settings.endpointIndependentNat", state.settings.endpointIndependentNat, "", "提升 UDP、游戏和 P2P 的 NAT 兼容性。")}
             ${checkboxField("流量嗅探", "settings.sniff", state.settings.sniff, "", "从 TLS/HTTP 中识别真实域名用于分流。")}
-          </div>
-        </section>
-
-        <section>
-          <div class="section-heading">
-            <div>
-              <h3>DNS</h3>
-              <p>内置国内外 DNS 分流、Fake-IP、DNS hijack 和策略选择。</p>
-            </div>
-          </div>
-          <div class="field-grid three">
-            ${checkboxField("启用 DNS", "settings.enableDns", state.settings.enableDns, "", "使用 sing-box 内置 DNS 处理解析。")}
-            ${selectField("解析策略", "settings.dnsStrategy", state.settings.dnsStrategy, strategyOptions.map((item) => [item.value, item.label]), "", "控制优先返回 IPv4 还是 IPv6。")}
-            ${selectField("默认 DNS", "settings.dnsFinal", state.settings.dnsFinal, [
-              ["remote", "remote"],
-              ["local", "local"],
-              ["bootstrap", "bootstrap"],
-            ], "", "DNS 规则未命中时使用的服务器。")}
-            ${selectField("域名解析器", "settings.defaultDomainResolver", state.settings.defaultDomainResolver, [
-              ["bootstrap", "bootstrap"],
-              ["local", "local"],
-              ["remote", "remote"],
-              ["", "关闭"],
-            ], "", "路由规则需要解析域名时使用的 DNS。")}
-            ${textField("国内 DNS", "settings.localDns", state.settings.localDns, "", "", "通常用于国内域名解析。")}
-            ${textField("远程 DNS", "settings.remoteDns", state.settings.remoteDns, "", "", "通常用于代理域名解析。")}
-            ${textField("Bootstrap DNS", "settings.bootstrapDns", state.settings.bootstrapDns, "", "", "用于解析 DNS 服务器自身域名。")}
-            ${checkboxField("启用 hosts 自举", "settings.enableDnsHosts", state.settings.enableDnsHosts, "", "预置 DNS 域名到 IP，避免自举循环。")}
-            ${textField("hosts 映射", "settings.dnsHosts", state.settings.dnsHosts, "", "", "格式如 dns.google=8.8.8.8,8.8.4.4。")}
-            ${textField("DNS 超时", "settings.dnsTimeout", state.settings.dnsTimeout, "", "", "单次 DNS 查询等待上限。")}
-            ${numberField("DNS 缓存容量", "settings.dnsCacheCapacity", state.settings.dnsCacheCapacity, "", "DNS 缓存最多保存的记录数。")}
-            ${checkboxField("乐观 DNS 缓存", "settings.dnsOptimistic", state.settings.dnsOptimistic, "", "缓存过期时先返回旧结果提升响应速度。")}
-            ${textField("乐观缓存时长", "settings.dnsOptimisticTimeout", state.settings.dnsOptimisticTimeout, "", "", "旧缓存可继续临时使用的时间。")}
-            ${checkboxField("拒绝 IPv6 DNS", "settings.dnsRejectIpv6", state.settings.dnsRejectIpv6, "", "拒绝 AAAA/IPv6 解析，避免 IPv6 泄露或不可达。")}
-            ${textField("拒绝查询类型", "settings.dnsRejectQueryTypes", state.settings.dnsRejectQueryTypes, "", "", "拒绝 SVCB/HTTPS/PTR 等不需要的查询。")}
-            ${checkboxField("拒绝非 A/AAAA", "settings.dnsRejectNonAddressQueries", state.settings.dnsRejectNonAddressQueries, "", "只允许地址查询，减少额外 DNS 暴露。")}
-            ${checkboxField("启用 Fake-IP", "settings.fakeIp", state.settings.fakeIp, "", "给域名返回假 IP，再由路由接管连接。")}
-            ${textField("Fake-IP IPv4", "settings.fakeIpV4", state.settings.fakeIpV4, "", "", "Fake-IP 使用的 IPv4 地址池。")}
-            ${textField("Fake-IP IPv6", "settings.fakeIpV6", state.settings.fakeIpV6, "", "", "Fake-IP 使用的 IPv6 地址池。")}
-            ${numberField("Fake-IP TTL", "settings.fakeIpRewriteTtl", state.settings.fakeIpRewriteTtl, "", "客户端缓存 Fake-IP 结果的秒数。")}
-            ${checkboxField("DNS hijack", "settings.dnsHijack", state.settings.dnsHijack, "", "劫持应用 DNS 请求到 sing-box DNS。")}
-            ${checkboxField("阻断 QUIC", "settings.blockQuic", state.settings.blockQuic, "", "阻止 QUIC，让浏览器回退到 HTTPS/TCP。")}
-            ${checkboxField("阻断 DNS 特殊端口", "settings.blockDnsPorts", state.settings.blockDnsPorts, "", "拦截 DoT/mDNS 等绕过内置 DNS 的流量。")}
-            ${checkboxField("阻断 WebRTC/STUN", "settings.blockWebRtc", state.settings.blockWebRtc, "", "阻止 STUN/DTLS，降低真实 IP 泄露风险。")}
-            ${checkboxField("私有 IP 直连", "settings.privateDirect", state.settings.privateDirect, "", "局域网和内网地址直接连接。")}
-            ${checkboxField("Fake-IP 网段代理", "settings.fakeIpRoute", state.settings.fakeIpRoute, "", "把 Fake-IP 地址段转发到默认代理。")}
-            ${checkboxField("UDP route-options", "settings.enableRouteOptions", state.settings.enableRouteOptions, "", "给 UDP 启用连接优化和禁用域名反解。")}
-            ${checkboxField("显式 resolve 动作", "settings.enableResolveAction", state.settings.enableResolveAction, "", "在路由链后段显式触发 DNS 解析。")}
-            ${selectField("规则集输出", "settings.ruleSetMode", ruleSetMode(), [
-              ["offline", "离线安全"],
-              ["local", "本地规则集"],
-              ["remote", "远程规则集"],
-            ], "", "选择跳过、本地读取或远程下载规则集。")}
-            ${textField("本地规则集目录", "settings.localRuleSetBasePath", state.settings.localRuleSetBasePath, "", "", "本地 .srs 文件所在目录。")}
           </div>
         </section>
 
@@ -999,14 +1690,137 @@
             ${checkboxField("启用 cache file", "settings.enableCacheFile", state.settings.enableCacheFile, "", "把缓存持久化到磁盘，重启后保留。")}
             ${checkboxField("保存 Fake-IP", "settings.storeFakeIp", state.settings.storeFakeIp, "", "保存 Fake-IP 与域名映射。")}
             ${checkboxField("保存 DNS 缓存", "settings.storeDns", state.settings.storeDns, "", "保存 DNS 缓存，减少重启后的查询。")}
+            ${targetsSingBox115() ? textField("cache 写缓冲", "settings.cacheBufferSize", state.settings.cacheBufferSize, "1MB", "", "1.15+ cache_file.buffer_size，留空使用默认 1MB。") : ""}
+            ${targetsSingBox115() ? textField("cache 刷新间隔", "settings.cacheFlushInterval", state.settings.cacheFlushInterval, "例如 5m", "", "1.15+ cache_file.flush_interval，留空则不自动定时刷新写缓冲。") : ""}
             ${checkboxField("启用 NTP", "settings.enableNtp", state.settings.enableNtp, "", "让 sing-box 定时同步时间。")}
             ${textField("NTP 服务器", "settings.ntpServer", state.settings.ntpServer, "", "", "用于校准时间的服务器。")}
             ${textField("NTP 间隔", "settings.ntpInterval", state.settings.ntpInterval, "", "", "两次时间同步之间的间隔。")}
+            ${selectField("NTP 连接 detour", "settings.ntpDetour", state.settings.ntpDetour || "DIRECT", dnsDetourOptions(), "", "sing-box 自身连接 NTP 服务器使用的出站；与流量路由规则相互独立。")}
+            ${selectField("NTP 域名解析器", "settings.ntpDomainResolver", state.settings.ntpDomainResolver || "local-dns", dnsServerTargetOptions(true), "", "解析 NTP 服务器域名，建议选择可自举且不会形成回环的 DNS server。")}
             ${checkboxField("自动检测网卡", "settings.autoDetectInterface", state.settings.autoDetectInterface, "", "自动选择当前可用的出口网卡。")}
           </div>
         </section>
       </div>
     `;
+  }
+
+  function renderDnsServerCards(servers) {
+    if (!servers.length) return emptyState("DNS 未启用，预览中不会生成 dns 字段。");
+    return `
+      <div class="dns-flow">
+        ${servers
+          .map((server) => {
+            const detail = describeDnsServer(server);
+            return `
+              <div class="dns-card">
+                <div class="dns-card-head">
+                  <span class="badge ${dnsBadgeClass(server.type)}">${escapeHtml(server.type || "legacy")}</span>
+                  <strong>${escapeHtml(server.tag || "untagged")}</strong>
+                </div>
+                <div class="row-meta">
+                  ${detail.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+  }
+
+  function describeDnsServer(server) {
+    const detail = [];
+    if (server.server) detail.push(`server: ${server.server}${server.server_port ? `:${server.server_port}` : ""}`);
+    if (server.path) detail.push(`path: ${server.path}`);
+    if (server.detour) detail.push(`detour: ${server.detour}`);
+    if (server.domain_resolver) detail.push(`resolver: ${server.domain_resolver}`);
+    if (server.inet4_range) detail.push(`IPv4: ${server.inet4_range}`);
+    if (server.predefined) detail.push(`${Object.keys(server.predefined).length} hosts`);
+    return detail.length ? detail : ["system/default"];
+  }
+
+  function dnsBadgeClass(type) {
+    if (type === "fakeip") return "blue";
+    if (type === "hosts" || type === "local") return "green";
+    if (["https", "tls", "h3", "quic"].includes(type)) return "amber";
+    return "";
+  }
+
+  function dnsRuleTemplateRow(title, tagsText, action, note, activeTags) {
+    const tags = splitList(tagsText);
+    const active = tags.filter((tag) => activeTags.has(tag));
+    const inactive = tags.filter((tag) => !activeTags.has(tag));
+    return `
+      <div class="data-row dns-rule-row">
+        <div>
+          <div class="row-title">
+            <span class="badge">${escapeHtml(action)}</span>
+            <strong>${escapeHtml(title)}</strong>
+          </div>
+          <div class="row-meta">
+            <span>已启用 ${active.length}/${tags.length || 0}</span>
+            ${active.slice(0, 8).map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}
+            ${inactive.length ? `<span>未启用: ${escapeHtml(inactive.slice(0, 5).join(", "))}${inactive.length > 5 ? "..." : ""}</span>` : ""}
+          </div>
+          <small>${escapeHtml(note)}</small>
+        </div>
+      </div>
+    `;
+  }
+
+  function dnsRuleSetPicker(label, bind, value, help = "") {
+    const selected = splitList(value);
+    const selectedSet = new Set(selected);
+    const knownTags = new Set(state.ruleSets.map((ruleSet) => ruleSet.tag));
+    const ruleSets = [...state.ruleSets].sort((a, b) => {
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+      const typeOrder = { remote: 0, local: 1, inline: 2 };
+      return (typeOrder[a.type] ?? 9) - (typeOrder[b.type] ?? 9) || a.tag.localeCompare(b.tag);
+    });
+    const missing = selected.filter((tag) => !knownTags.has(tag));
+    const options = [
+      ...ruleSets.map((ruleSet) => `
+        <label class="dns-ruleset-option ${ruleSet.enabled ? "" : "disabled"}">
+          <input type="checkbox" value="${escapeAttr(ruleSet.tag)}" data-dns-ruleset-bind="${escapeAttr(bind)}" ${selectedSet.has(ruleSet.tag) ? "checked" : ""} />
+          <span class="badge ${ruleSet.type === "remote" ? "green" : ruleSet.type === "inline" ? "amber" : "blue"}">${escapeHtml(ruleSet.type || "remote")}</span>
+          <strong>${escapeHtml(ruleSet.tag)}</strong>
+          <small>${ruleSet.enabled ? "已启用" : "已停用，不会生成"}</small>
+        </label>
+      `),
+      ...missing.map((tag) => `
+        <label class="dns-ruleset-option missing">
+          <input type="checkbox" value="${escapeAttr(tag)}" data-dns-ruleset-bind="${escapeAttr(bind)}" checked />
+          <span class="badge red">missing</span>
+          <strong>${escapeHtml(tag)}</strong>
+          <small>规则页中不存在</small>
+        </label>
+      `),
+    ];
+    return `
+      <div class="field full dns-ruleset-picker-field">
+        <label>${fieldLabel(label, help)}</label>
+        <details class="dns-ruleset-picker" data-picker-bind="${escapeAttr(bind)}">
+          <summary>
+            <span data-picker-summary>${escapeHtml(dnsRuleSetPickerSummary(selected))}</span>
+            <span aria-hidden="true">⌄</span>
+          </summary>
+          <div class="dns-ruleset-picker-menu">
+            ${options.length ? options.join("") : `<div class="empty-state">规则页还没有规则集。请先添加 remote、local 或 inline 规则集。</div>`}
+          </div>
+        </details>
+      </div>
+    `;
+  }
+
+  function dnsRuleSetPickerSummary(selected) {
+    if (!selected.length) return "未选择规则集";
+    const preview = selected.slice(0, 2).join(", ");
+    return selected.length > 2 ? `已选 ${selected.length} 个：${preview}…` : `已选 ${selected.length} 个：${preview}`;
+  }
+
+  function refreshDnsRuleSetPickerSummary(picker, selected) {
+    const summary = picker?.querySelector("[data-picker-summary]");
+    if (summary) summary.textContent = dnsRuleSetPickerSummary(selected);
   }
 
   function renderNodeRow(node) {
@@ -1097,17 +1911,27 @@
   }
 
   function renderRuleSetRow(ruleSet) {
+    const outputType = ruleSet.type || "remote";
+    const effectiveLocation = outputType === "remote"
+      ? normalizeRuleSetUrl(ruleSet.url)
+      : outputType === "local"
+        ? ruleSet.path || "未设置 path"
+        : outputType === "inline"
+          ? "inline"
+          : "";
     const meta = [
       ruleSet.enabled ? "已启用" : "已停用",
       ruleSet.format || "source",
-      ruleSet.type === "remote" ? shorten(ruleSet.url, 72) : ruleSet.type === "local" ? ruleSet.path : "inline",
+      `按 ${outputType} 类型原样输出`,
+      outputType === "remote" ? `下载: ${ruleSetDownloadOutbound(ruleSet)}` : "",
+      shorten(effectiveLocation, 72),
     ].filter(Boolean);
 
     return `
       <article class="data-row" data-id="${escapeAttr(ruleSet.id)}">
         <div>
           <div class="row-title">
-            <span class="badge ${ruleSet.type === "remote" ? "green" : "blue"}">${escapeHtml(ruleSet.type)}</span>
+            <span class="badge ${outputType === "remote" ? "green" : outputType === "inline" ? "amber" : "blue"}">${escapeHtml(outputType)}</span>
             <strong>${escapeHtml(ruleSet.tag)}</strong>
           </div>
           <div class="row-meta">${meta.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>
@@ -1131,7 +1955,7 @@
     ].filter(Boolean);
 
     return `
-      <article class="data-row" data-id="${escapeAttr(rule.id)}">
+      <article class="data-row rule-row" data-id="${escapeAttr(rule.id)}" data-sortable-rule="true" title="长按后拖动排序">
         <div>
           <div class="row-title">
             <span class="badge ${rule.action === "reject" ? "red" : "blue"}">${escapeHtml(rule.action)}</span>
@@ -1153,10 +1977,20 @@
     document.addEventListener("click", handleDocumentClick);
     document.addEventListener("input", handleBoundInput);
     document.addEventListener("change", handleBoundInput);
+    document.addEventListener("pointerdown", handleRuleReorderPointerDown);
+    document.addEventListener("pointermove", handleRuleReorderPointerMove, { passive: false });
+    document.addEventListener("pointerup", handleRuleReorderPointerUp);
+    document.addEventListener("pointercancel", cancelRuleReorder);
+    document.addEventListener("contextmenu", handleRuleReorderContextMenu);
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("blur", cancelRuleReorder);
+    }
 
     els.copyButton.addEventListener("click", copyConfig);
     els.formatButton.addEventListener("click", refreshPreview);
     els.downloadButton.addEventListener("click", downloadConfig);
+    els.downloadAndroidButton.addEventListener("click", downloadAndroidConfig);
+    els.downloadIosButton.addEventListener("click", downloadIosConfig);
     els.resetButton.addEventListener("click", resetState);
     els.importStateButton.addEventListener("click", () => els.stateInput.click());
     els.exportStateButton.addEventListener("click", exportState);
@@ -1167,6 +2001,8 @@
 
     els.fileInput.addEventListener("change", handleImportFile);
     els.stateInput.addEventListener("change", handleStateFile);
+    els.dnsPresetInput.addEventListener("change", handleDnsPresetFile);
+    els.rulesetHubInput.addEventListener("change", handleRulesetHubFile);
 
     els.nodeForm.addEventListener("submit", saveNodeFromDialog);
     els.groupForm.addEventListener("submit", saveGroupFromDialog);
@@ -1179,6 +2015,13 @@
   }
 
   function handleDocumentClick(event) {
+    if (ruleReorderState.suppressClick) {
+      ruleReorderState.suppressClick = false;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+
     const button = event.target.closest("[data-action], .nav-button");
     if (!button) return;
 
@@ -1192,6 +2035,10 @@
     const id = button.dataset.id;
 
     const actions = {
+      "focus-dns-graph": () => {
+        state.ui.dnsGraphFocus = state.ui.dnsGraphFocus === id ? "" : id;
+        render();
+      },
       "open-node-dialog": () => openNodeDialog(),
       "edit-node": () => openNodeDialog(id),
       "clone-node": () => cloneNode(id),
@@ -1224,6 +2071,7 @@
       "clone-ruleset": () => cloneRuleSet(id),
       "delete-ruleset": () => deleteById("ruleSets", id),
       "update-ruleset-hub": updateRulesetHub,
+      "open-ruleset-hub-file": () => els.rulesetHubInput.click(),
       "prev-ruleset-hub-page": () => setRulesetHubPage(state.ui.rulesetHubPage - 1),
       "next-ruleset-hub-page": () => setRulesetHubPage(state.ui.rulesetHubPage + 1),
       "add-hub-ruleset": () => addHubRulesetFromButton(button, false),
@@ -1234,6 +2082,13 @@
       "delete-rule": () => deleteById("rules", id),
       "close-dialog": () => button.closest("dialog")?.close(),
       "apply-template": () => applyTemplate(button.dataset.template),
+      "apply-dns-preset": () => applyDnsPreset(button.dataset.preset, true),
+      "save-current-dns-preset": saveCurrentDnsPresetFromInputs,
+      "open-dns-preset-import": () => els.dnsPresetInput.click(),
+      "export-dns-preset": () => exportDnsPreset(id),
+      "export-all-dns-presets": exportAllDnsPresets,
+      "delete-dns-preset": () => deleteDnsPreset(id),
+      "clear-dns-preset-search": clearDnsPresetSearch,
       "save-current-config": saveCurrentConfig,
       "apply-saved-config": () => applySavedConfig(id),
       "copy-saved-config": () => copySavedConfig(id),
@@ -1253,10 +2108,183 @@
     }
   }
 
+  function handleRuleReorderPointerDown(event) {
+    const target = event.target && typeof event.target.closest === "function" ? event.target : null;
+    const row = target?.closest("[data-sortable-rule]");
+    if (!row || event.isPrimary === false) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (target.closest("button, input, select, textarea, a, [data-action]")) return;
+
+    cancelRuleReorder();
+    ruleReorderState.pointerId = event.pointerId;
+    ruleReorderState.ruleId = row.dataset.id;
+    ruleReorderState.row = row;
+    ruleReorderState.startX = event.clientX;
+    ruleReorderState.startY = event.clientY;
+    ruleReorderState.timer = setTimeout(() => beginRuleReorder(), RULE_REORDER_LONG_PRESS_MS);
+    row.classList.toggle("pressing", true);
+  }
+
+  function handleRuleReorderPointerMove(event) {
+    if (event.pointerId !== ruleReorderState.pointerId) return;
+
+    if (!ruleReorderState.active) {
+      const distance = Math.hypot(
+        event.clientX - ruleReorderState.startX,
+        event.clientY - ruleReorderState.startY,
+      );
+      if (distance > RULE_REORDER_MOVE_THRESHOLD) cancelRuleReorder();
+      return;
+    }
+
+    event.preventDefault();
+    updateRuleDragPosition(event.clientX, event.clientY);
+    updateRuleDropTarget(event.clientY);
+  }
+
+  function handleRuleReorderPointerUp(event) {
+    if (event.pointerId !== ruleReorderState.pointerId) return;
+
+    if (!ruleReorderState.active) {
+      cancelRuleReorder();
+      return;
+    }
+
+    event.preventDefault();
+    const row = ruleReorderState.row;
+    const ruleId = ruleReorderState.ruleId;
+    const dropIndex = ruleReorderState.dropIndex;
+    if (row && typeof row.releasePointerCapture === "function") {
+      try {
+        row.releasePointerCapture(event.pointerId);
+      } catch (error) {
+        // Pointer capture may already have been released by the browser.
+      }
+    }
+
+    cancelRuleReorder();
+    ruleReorderState.suppressClick = true;
+    setTimeout(() => {
+      ruleReorderState.suppressClick = false;
+    }, 0);
+
+    if (Number.isInteger(dropIndex)) moveItemToIndex("rules", ruleId, dropIndex);
+  }
+
+  function handleRuleReorderContextMenu(event) {
+    if (!ruleReorderState.active) return;
+    event.preventDefault();
+  }
+
+  function beginRuleReorder() {
+    const { row, pointerId } = ruleReorderState;
+    if (!row || pointerId === null) return;
+
+    ruleReorderState.active = true;
+    row.classList.toggle("pressing", false);
+    row.classList.toggle("dragging", true);
+    if (typeof row.setAttribute === "function") row.setAttribute("aria-grabbed", "true");
+    document.body.classList.toggle("rule-reordering", true);
+    if (typeof row.setPointerCapture === "function") {
+      try {
+        row.setPointerCapture(pointerId);
+      } catch (error) {
+        // Pointer capture is not available in every embedded browser.
+      }
+    }
+    updateRuleDragPosition(ruleReorderState.startX, ruleReorderState.startY);
+    updateRuleDropTarget(ruleReorderState.startY);
+  }
+
+  function updateRuleDragPosition(clientX, clientY) {
+    const row = ruleReorderState.row;
+    if (!row || !row.style || typeof row.style.setProperty !== "function") return;
+
+    const offsetX = Number(clientX) - ruleReorderState.startX;
+    const offsetY = Number(clientY) - ruleReorderState.startY;
+    row.style.setProperty("--rule-drag-x", `${Number.isFinite(offsetX) ? offsetX : 0}px`);
+    row.style.setProperty("--rule-drag-y", `${Number.isFinite(offsetY) ? offsetY : 0}px`);
+  }
+
+  function updateRuleDropTarget(clientY) {
+    const rows = Array.from(document.querySelectorAll("[data-sortable-rule]") || [])
+      .filter((row) => row !== ruleReorderState.row);
+    let dropIndex = rows.length;
+    let dropRow = rows[rows.length - 1] || null;
+    let dropPosition = "after";
+
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index];
+      const rect = row.getBoundingClientRect();
+      if (clientY < rect.top + rect.height / 2) {
+        dropIndex = index;
+        dropRow = row;
+        dropPosition = "before";
+        break;
+      }
+    }
+
+    ruleReorderState.dropIndex = dropIndex;
+    ruleReorderState.dropRow = dropRow;
+    ruleReorderState.dropPosition = dropPosition;
+
+    document.querySelectorAll("[data-sortable-rule]").forEach((row) => {
+      row.classList.toggle("drop-before", row === dropRow && dropPosition === "before");
+      row.classList.toggle("drop-after", row === dropRow && dropPosition === "after");
+    });
+  }
+
+  function cancelRuleReorder() {
+    if (ruleReorderState.timer !== null && typeof clearTimeout === "function") {
+      clearTimeout(ruleReorderState.timer);
+    }
+
+    if (ruleReorderState.row) {
+      ruleReorderState.row.classList.toggle("pressing", false);
+      ruleReorderState.row.classList.toggle("dragging", false);
+      if (ruleReorderState.row.style && typeof ruleReorderState.row.style.removeProperty === "function") {
+        ruleReorderState.row.style.removeProperty("--rule-drag-x");
+        ruleReorderState.row.style.removeProperty("--rule-drag-y");
+      }
+      if (typeof ruleReorderState.row.setAttribute === "function") {
+        ruleReorderState.row.setAttribute("aria-grabbed", "false");
+      }
+    }
+
+    document.querySelectorAll("[data-sortable-rule]").forEach((row) => {
+      row.classList.toggle("drop-before", false);
+      row.classList.toggle("drop-after", false);
+    });
+    document.body.classList.toggle("rule-reordering", false);
+
+    ruleReorderState.pointerId = null;
+    ruleReorderState.ruleId = "";
+    ruleReorderState.row = null;
+    ruleReorderState.startX = 0;
+    ruleReorderState.startY = 0;
+    ruleReorderState.timer = null;
+    ruleReorderState.active = false;
+    ruleReorderState.dropIndex = null;
+    ruleReorderState.dropRow = null;
+    ruleReorderState.dropPosition = "after";
+  }
+
   function handleBoundInput(event) {
     const nodeSelect = event.target.closest("[data-node-select]");
     if (nodeSelect) {
       setNodeSelected(nodeSelect.dataset.nodeSelect, nodeSelect.checked);
+      return;
+    }
+
+    const dnsRuleSetInput = event.target.closest("[data-dns-ruleset-bind]");
+    if (dnsRuleSetInput) {
+      const picker = dnsRuleSetInput.closest(".dns-ruleset-picker");
+      const bind = dnsRuleSetInput.dataset.dnsRulesetBind;
+      const selected = Array.from(picker?.querySelectorAll("[data-dns-ruleset-bind]:checked") || []).map((input) => input.value);
+      setPath(state, bind, selected.join(", "));
+      refreshDnsRuleSetPickerSummary(picker, selected);
+      refreshPreview();
+      persistState();
       return;
     }
 
@@ -1288,7 +2316,14 @@
       return;
     }
 
-    if (path.startsWith("ui.")) {
+    if (path === "ui.dnsPresetKeyword" || path === "ui.dnsPresetSource") {
+      refreshDnsPresetLibraryPanel();
+      persistState();
+      return;
+    }
+
+    // The target version switches which fields the panels render.
+    if (path.startsWith("ui.") || path === "meta.version") {
       render();
       return;
     }
@@ -1313,6 +2348,12 @@
     els.nodeCount.textContent = String(state.nodes.length);
     els.ruleCount.textContent = String(state.rules.filter((rule) => rule.enabled).length);
     renderNavigation();
+  }
+
+  // 1.15 replaces the TUN stack choice with sing-tun's own stack and adds a
+  // few new fields; older targets keep the 1.14 schema unchanged.
+  function targetsSingBox115() {
+    return state.meta.version === "1.15.x";
   }
 
   function buildConfig() {
@@ -1344,6 +2385,9 @@
         server_port: 123,
         interval: state.settings.ntpInterval || "30m",
       };
+      const ntpDetour = String(state.settings.ntpDetour || "DIRECT").trim();
+      if (ntpDetour && ntpDetour !== "DIRECT") config.ntp.detour = ntpDetour;
+      if (state.settings.enableDns && state.settings.ntpDomainResolver) config.ntp.domain_resolver = state.settings.ntpDomainResolver;
     }
 
     removeEmpty(config);
@@ -1371,8 +2415,13 @@
         mtu: numberOr(state.settings.tunMtu, 9000),
         auto_route: Boolean(state.settings.autoRoute),
         strict_route: Boolean(state.settings.strictRoute),
-        stack: state.settings.tunStack || "mixed",
       });
+      const tun = inbounds[inbounds.length - 1];
+      if (targetsSingBox115()) {
+        if (state.settings.tunMultiQueue) tun.multi_queue = true;
+      } else {
+        tun.stack = state.settings.tunStack || "mixed";
+      }
       if (state.settings.tunUdpTimeout) {
         inbounds[inbounds.length - 1].udp_timeout = state.settings.tunUdpTimeout;
       }
@@ -1399,14 +2448,16 @@
   }
 
   function buildHttpClients() {
-    const hasRemoteRuleSets = ruleSetMode() === "remote" && activeRuleSets().some((ruleSet) => ruleSet.type === "remote");
-    if (!hasRemoteRuleSets) return [];
-    return [
-      {
-        tag: "rule-set-direct",
-        version: 2,
-      },
-    ];
+    const clients = new Map();
+    for (const ruleSet of activeRuleSets().filter((item) => item.type === "remote")) {
+      const detour = ruleSetDownloadOutbound(ruleSet);
+      const tag = ruleSetHttpClientTag(ruleSet);
+      if (clients.has(tag)) continue;
+      const client = { tag, version: 2 };
+      if (detour !== "DIRECT") client.detour = detour;
+      clients.set(tag, client);
+    }
+    return [...clients.values()];
   }
 
   function buildRoute() {
@@ -1420,11 +2471,29 @@
       });
     }
 
-    if (state.settings.dnsHijack && state.settings.enableDns) {
-      rules.push({
-        protocol: "dns",
-        action: "hijack-dns",
-      });
+    if (state.settings.dnsHijack && state.settings.enableDns) rules.push(buildDnsHijackRouteRule());
+
+    const ntpRule = buildNtpRouteRule();
+    if (ntpRule) rules.push(ntpRule);
+
+    if (state.settings.blockKnownDnsBypass) {
+      const bypassRuleSets = activeDnsRuleSetTags(state.settings.dnsBypassRuleSets, activeRuleSetTags());
+      if (bypassRuleSets.length) {
+        rules.push({
+          rule_set: bypassRuleSets,
+          action: "reject",
+        });
+      }
+    }
+
+    if (state.settings.blockDnsPorts) {
+      const ports = parsePortList(state.settings.dnsBypassPorts, [853, 5353]);
+      if (ports.length) {
+        rules.push({
+          port: ports,
+          action: "reject",
+        });
+      }
     }
 
     if (state.settings.blockQuic) {
@@ -1434,12 +2503,9 @@
       });
     }
 
-    if (state.settings.blockDnsPorts) {
-      rules.push({
-        port: [853, 5353],
-        action: "reject",
-      });
-    }
+    rules.push(...buildStunRouteRules());
+
+    if (state.settings.firewallScope === "global") rules.push(...buildHighRiskFirewallRules());
 
     if (state.settings.privateDirect) {
       rules.push({
@@ -1457,36 +2523,12 @@
       });
     }
 
-    if (state.settings.blockWebRtc) {
-      rules.push(
-        {
-          protocol: ["stun", "dtls"],
-          action: "reject",
-        },
-        {
-          type: "logical",
-          mode: "or",
-          rules: [
-            {
-              network: "udp",
-              port: [3478, 5349, 5350, 19302, 10000],
-            },
-            {
-              domain_regex: "^stun\\..+",
-            },
-            {
-              domain_keyword: ["stun", "turn"],
-            },
-          ],
-          action: "reject",
-        },
-      );
-    }
-
     for (const rule of state.rules.filter((item) => item.enabled)) {
       const built = routeRuleToConfig(rule);
       if (built) rules.push(built);
     }
+
+    if (state.settings.firewallScope !== "global") rules.push(...buildHighRiskFirewallRules());
 
     if (state.settings.enableRouteOptions) {
       rules.push({
@@ -1510,37 +2552,148 @@
     };
 
     if (state.settings.enableDns && state.settings.defaultDomainResolver) {
-      route.default_domain_resolver = state.settings.defaultDomainResolver;
+      route.default_domain_resolver = dnsAvailableTagOrFallback(state.settings.defaultDomainResolver, "local-dns", state.settings);
     }
 
     if (route.rule_set.some((ruleSet) => ruleSet.type === "remote")) {
-      route.default_http_client = "rule-set-direct";
+      route.default_http_client = defaultRuleSetHttpClientTag();
     }
 
     return route;
+  }
+
+  function buildDnsHijackRouteRule() {
+    const mode = state.settings.dnsHijackMode || "both";
+    if (mode === "protocol") return { protocol: "dns", action: "hijack-dns" };
+    if (mode === "port") return { port: 53, action: "hijack-dns" };
+    return {
+      type: "logical",
+      mode: "or",
+      rules: [{ port: 53 }, { protocol: "dns" }],
+      action: "hijack-dns",
+    };
+  }
+
+  function buildNtpRouteRule() {
+    if (state.settings.ntpRouteMode === "follow") return null;
+    const outbound = state.settings.ntpRouteMode === "outbound"
+      ? routeOutboundOrFallback(state.settings.ntpRouteOutbound || "DIRECT")
+      : "DIRECT";
+    return {
+      type: "logical",
+      mode: "or",
+      rules: [{ protocol: "ntp" }, { network: "udp", port: 123 }],
+      action: "route",
+      outbound,
+    };
+  }
+
+  function buildHighRiskFirewallRules() {
+    if (!state.settings.enableHighRiskFirewall) return [];
+    const tcp = [];
+    const udp = [];
+    if (state.settings.firewallBlockBt) {
+      tcp.push("6881-6889");
+      udp.push("6881-6889");
+    }
+    if (state.settings.firewallBlockBackdoor) {
+      tcp.push("1243", "3127", "4444", "12345", "27374", "31337");
+      udp.push("4444", "12345", "31337");
+    }
+    if (state.settings.firewallBlockVpn) {
+      tcp.push("1194", "1723");
+      udp.push("500", "1194", "1701", "4500", "51820");
+    }
+    tcp.push(...splitPortTokens(state.settings.firewallCustomTcpPorts));
+    udp.push(...splitPortTokens(state.settings.firewallCustomUdpPorts));
+    return [
+      ...portFirewallRules("tcp", parsePortExpression(tcp.join(","))),
+      ...portFirewallRules("udp", parsePortExpression(udp.join(","))),
+    ];
+  }
+
+  function portFirewallRules(network, parsed) {
+    const rules = [];
+    if (parsed.ports.length) rules.push({ network, port: parsed.ports, action: "reject" });
+    if (parsed.ranges.length) rules.push({ network, port_range: parsed.ranges, action: "reject" });
+    return rules;
+  }
+
+  function buildStunRouteRules() {
+    const mode = state.settings.stunMode || (state.settings.blockWebRtc ? "reject" : "allow");
+    if (mode === "allow") return [];
+
+    const action = mode === "proxy"
+      ? { action: "route", outbound: secureProxyOutbound(state.settings.stunDetour) }
+      : { action: "reject" };
+    const ports = parsePortList(state.settings.stunPorts, [3478, 5349, 5350, 19302, 10000]);
+    const logicalRules = [
+      ...(ports.length ? [{ network: "udp", port: ports }] : []),
+      { domain_regex: "(^|\\.)(stun|turn)[.-].+" },
+    ];
+
+    return [
+      {
+        protocol: ["stun", "dtls"],
+        ...action,
+      },
+      {
+        type: "logical",
+        mode: "or",
+        rules: logicalRules,
+        ...action,
+      },
+    ];
   }
 
   function buildDns() {
     const enabledRuleSetTags = activeRuleSetTags();
     const hosts = parseDnsHosts(state.settings.dnsHosts);
     const dnsServers = [];
-    if (state.settings.enableDnsHosts && Object.keys(hosts).length) {
+    const hasHostsFix = Boolean(state.settings.enableDnsHosts && Object.keys(hosts).length);
+    if (hasHostsFix) {
       dnsServers.push({
         tag: "hosts_fix",
         type: "hosts",
         predefined: hosts,
       });
     }
-    const resolverTag = dnsServers.length ? "hosts_fix" : "bootstrap";
+
+    dnsServers.push(dnsServerFromAddress("local-dns", state.settings.localDns || "local", "DIRECT", hasHostsFix ? "hosts_fix" : "local-dns"));
+
+    if (state.settings.fakeIp) {
+      dnsServers.push({
+        tag: "fakeip",
+        type: "fakeip",
+        inet4_range: state.settings.fakeIpV4 || "198.18.0.0/15",
+        inet6_range: state.settings.fakeIpV6 || "fc00::/18",
+      });
+    }
+
     dnsServers.push(
-      dnsServerFromAddress("local", state.settings.localDns || "https://dns.alidns.com/dns-query", "DIRECT", resolverTag),
-      dnsServerFromAddress("remote", state.settings.remoteDns || "tls://8.8.8.8", targetExists("PROXY") ? "PROXY" : "DIRECT", resolverTag),
-      dnsServerFromAddress("bootstrap", state.settings.bootstrapDns || "223.5.5.5", "DIRECT", resolverTag),
+      dnsServerFromAddress(
+        "ggdns",
+        state.settings.remoteDns || "https://dns.google/dns-query",
+        dnsDetourOrDirect(state.settings.dnsRemoteDetour || "PROXY"),
+        dnsDomainResolverOrFallback(state.settings.dnsRemoteDomainResolver, hasHostsFix),
+      ),
     );
+
+    if (state.settings.dnsBackupEnabled) {
+      dnsServers.push(
+        dnsServerFromAddress(
+          "backup-dns",
+          state.settings.backupDns || "https://cloudflare-dns.com/dns-query",
+          dnsDetourOrDirect(state.settings.dnsBackupDetour || "PROXY"),
+          dnsDomainResolverOrFallback(state.settings.dnsBackupDomainResolver, hasHostsFix),
+        ),
+      );
+    }
+
     const dns = {
       servers: dnsServers,
       rules: [],
-      final: state.settings.dnsFinal || "remote",
+      final: dnsExistingServerTag(state.settings.dnsFinal, dnsServers, "ggdns"),
       strategy: state.settings.dnsStrategy || "prefer_ipv4",
     };
 
@@ -1574,29 +2727,68 @@
       });
     }
 
-    if (enabledRuleSetTags.has("geosite-cn")) {
+    if (state.settings.dnsRejectNonAddressQueries) {
       dns.rules.push({
-        rule_set: ["geosite-cn"],
-        action: "route",
-        server: "local",
+        query_type: ["A", "AAAA"],
+        invert: true,
+        action: "reject",
       });
     }
 
-    if (enabledRuleSetTags.has("geosite-geolocation-!cn")) {
-      dns.rules.push({
-        rule_set: ["geosite-geolocation-!cn"],
-        action: "route",
-        server: "remote",
-      });
+    if (state.settings.dnsUseArchitectureRules !== false) {
+      const localRuleSets = activeDnsRuleSetTags(state.settings.dnsLocalRuleSets, enabledRuleSetTags);
+      const fakeIpRuleSets = activeDnsRuleSetTags(state.settings.dnsFakeIpRuleSets, enabledRuleSetTags);
+      const rejectRuleSets = activeDnsRuleSetTags(state.settings.dnsRejectRuleSets, enabledRuleSetTags);
+      const evaluateRuleSets = activeDnsRuleSetTags(state.settings.dnsEvaluateRuleSets, enabledRuleSetTags);
+
+      if (rejectRuleSets.length) {
+        dns.rules.push({
+          rule_set: rejectRuleSets,
+          action: "reject",
+        });
+      }
+
+      if (localRuleSets.length) {
+        dns.rules.push({
+          rule_set: localRuleSets,
+          action: "route",
+          server: "local-dns",
+        });
+      }
+
+      if (evaluateRuleSets.length) {
+        dns.rules.push({
+          rule_set: evaluateRuleSets,
+          action: "evaluate",
+          server: "ggdns",
+        });
+        if (state.settings.dnsResponseRejectPrivate) {
+          dns.rules.push({
+            rule_set: evaluateRuleSets,
+            match_response: true,
+            ip_is_private: true,
+            action: "reject",
+          });
+        }
+      }
+
+      if (fakeIpRuleSets.length && state.settings.fakeIp) {
+        const fakeIpRule = {
+          rule_set: fakeIpRuleSets,
+          action: "route",
+          server: "fakeip",
+        };
+        if (state.settings.dnsFakeIpAddressOnly !== false) {
+          fakeIpRule.query_type = ["A", "AAAA"];
+        }
+        if (numberOr(state.settings.fakeIpRewriteTtl, 0) > 0) {
+          fakeIpRule.rewrite_ttl = numberOr(state.settings.fakeIpRewriteTtl, 300);
+        }
+        dns.rules.push(fakeIpRule);
+      }
     }
 
-    if (state.settings.fakeIp) {
-      dns.servers.unshift({
-        tag: "fakeip",
-        type: "fakeip",
-        inet4_range: state.settings.fakeIpV4 || "198.18.0.0/15",
-        inet6_range: state.settings.fakeIpV6 || "fc00::/18",
-      });
+    if (!enabledRuleSetTags.size && state.settings.dnsOfflineFakeIpFallback && state.settings.fakeIp) {
       dns.rules.push({
         query_type: ["A", "AAAA"],
         action: "route",
@@ -1607,18 +2799,55 @@
       }
     }
 
-    if (state.settings.dnsRejectNonAddressQueries) {
-      dns.rules.push({
-        query_type: ["A", "AAAA"],
-        invert: true,
-        action: "reject",
-      });
-    }
-
     return dns;
   }
 
-  function dnsServerFromAddress(tag, address, detour, domainResolver = "bootstrap") {
+  function activeDnsRuleSetTags(value, enabledRuleSetTags) {
+    return splitList(value).filter((tag) => enabledRuleSetTags.has(tag));
+  }
+
+  function normalizeDnsServerTag(tag) {
+    const value = String(tag || "").trim();
+    const aliases = {
+      local: "local-dns",
+      remote: "ggdns",
+      bootstrap: "local-dns",
+    };
+    return aliases[value] || value;
+  }
+
+  function dnsExistingServerTag(tag, servers, fallback) {
+    const normalized = normalizeDnsServerTag(tag);
+    const serverTags = new Set(servers.map((server) => server.tag).filter(Boolean));
+    return serverTags.has(normalized) ? normalized : fallback;
+  }
+
+  function dnsDomainResolverOrFallback(tag, hasHostsFix) {
+    const normalized = normalizeDnsServerTag(tag || (hasHostsFix ? "hosts_fix" : "local-dns"));
+    if (normalized === "hosts_fix" && !hasHostsFix) return "local-dns";
+    if (!normalized || normalized === "fakeip") return "local-dns";
+    return normalized;
+  }
+
+  function dnsDetourOrDirect(tag) {
+    const value = String(tag || "").trim();
+    return value && value !== "DIRECT" ? value : "DIRECT";
+  }
+
+  function dnsAvailableTagOrFallback(tag, fallback, settings = state.settings) {
+    const normalized = normalizeDnsServerTag(tag);
+    return dnsAvailableTagsFromSettings(settings).has(normalized) ? normalized : fallback;
+  }
+
+  function dnsAvailableTagsFromSettings(settings = state.settings) {
+    const tags = new Set(["local-dns", "ggdns"]);
+    if (settings.dnsBackupEnabled) tags.add("backup-dns");
+    if (settings.fakeIp) tags.add("fakeip");
+    if (settings.enableDnsHosts && Object.keys(parseDnsHosts(settings.dnsHosts)).length) tags.add("hosts_fix");
+    return tags;
+  }
+
+  function dnsServerFromAddress(tag, address, detour, domainResolver = "local-dns") {
     const raw = String(address || "").trim();
     const fallback = "223.5.5.5";
     const server = raw || fallback;
@@ -1664,7 +2893,7 @@
     return attachDnsDetour(dnsUdpServerFromPlainAddress(tag, server), detour);
   }
 
-  function dnsNetworkServerFromUrl(tag, scheme, url, domainResolver = "bootstrap") {
+  function dnsNetworkServerFromUrl(tag, scheme, url, domainResolver = "local-dns") {
     const server = {
       tag,
       type: scheme,
@@ -1675,7 +2904,7 @@
       server.path = url.pathname && url.pathname !== "/" ? url.pathname : "/dns-query";
     }
     if (serverNeedsDomainResolver(server.server)) {
-      server.domain_resolver = domainResolver || "bootstrap";
+      server.domain_resolver = domainResolver || "local-dns";
     }
     return server;
   }
@@ -1759,6 +2988,12 @@
         store_fakeip: Boolean(state.settings.storeFakeIp && state.settings.fakeIp),
         store_dns: Boolean(state.settings.storeDns && state.settings.enableDns),
       };
+      if (targetsSingBox115()) {
+        const bufferSize = String(state.settings.cacheBufferSize || "").trim();
+        const flushInterval = String(state.settings.cacheFlushInterval || "").trim();
+        if (bufferSize) experimental.cache_file.buffer_size = bufferSize;
+        if (flushInterval) experimental.cache_file.flush_interval = flushInterval;
+      }
     }
 
     if (state.settings.enableClashApi && state.settings.apiMode === "legacy") {
@@ -1816,7 +3051,7 @@
         packet_encoding: node.packetEncoding || "xudp",
       });
       if (node.flow) base.flow = node.flow;
-    } else if (node.type === "trojan" || node.type === "hysteria2") {
+    } else if (node.type === "trojan" || node.type === "hysteria2" || node.type === "anytls") {
       Object.assign(base, {
         password: node.password || "",
       });
@@ -1856,7 +3091,8 @@
   }
 
   function buildTls(node) {
-    if (!node.tlsEnabled) return null;
+    // trojan/hysteria2/tuic/anytls 没有 TLS 就无法在 sing-box 中初始化，按强制开启处理。
+    if (!node.tlsEnabled && !protocolRequiresTls(node.type)) return null;
 
     const tls = {
       enabled: true,
@@ -1936,8 +3172,7 @@
   }
 
   function ruleSetToConfig(ruleSet) {
-    const mode = ruleSetMode();
-    const outputType = ruleSet.type === "remote" && mode === "local" ? "local" : ruleSet.type || "remote";
+    const outputType = ruleSet.type || "remote";
     const base = {
       type: outputType,
       tag: ruleSet.tag,
@@ -1946,10 +3181,10 @@
 
     if (outputType === "remote") {
       base.url = normalizeRuleSetUrl(ruleSet.url);
-      base.http_client = "rule-set-direct";
+      base.http_client = ruleSetHttpClientTag(ruleSet);
       if (ruleSet.updateInterval) base.update_interval = ruleSet.updateInterval;
     } else if (outputType === "local") {
-      base.path = ruleSet.path || localRuleSetPath(ruleSet);
+      base.path = ruleSet.path;
     } else if (outputType === "inline") {
       base.rules = parseInlineRules(ruleSet.inlineRules);
       delete base.format;
@@ -1960,29 +3195,26 @@
   }
 
   function activeRuleSets() {
-    const mode = ruleSetMode();
-    return state.ruleSets.filter((ruleSet) => {
-      if (!ruleSet.enabled) return false;
-      if (ruleSet.type !== "remote") return true;
-      return mode === "remote" || mode === "local";
-    });
+    return state.ruleSets.filter((ruleSet) => ruleSet.enabled);
   }
 
   function activeRuleSetTags() {
     return new Set(activeRuleSets().map((ruleSet) => ruleSet.tag));
   }
 
-  function ruleSetMode() {
-    if (["offline", "local", "remote"].includes(state.settings.ruleSetMode)) {
-      return state.settings.ruleSetMode;
-    }
-    return state.settings.enableRemoteRuleSets ? "remote" : "offline";
+  function ruleSetDownloadOutbound(ruleSet) {
+    const value = String(ruleSet.downloadDetour || "DIRECT").trim();
+    return value && value !== "DIRECT" ? value : "DIRECT";
   }
 
-  function localRuleSetPath(ruleSet) {
-    const base = String(state.settings.localRuleSetBasePath || "rule-set").trim().replace(/[\\\/]+$/g, "");
-    const file = defaultLocalRuleSetPaths[ruleSet.tag] || `${sanitizeTag(ruleSet.tag || "ruleset")}.srs`;
-    return base ? `${base}/${file}` : file;
+  function ruleSetHttpClientTag(ruleSet) {
+    const detour = ruleSetDownloadOutbound(ruleSet);
+    return detour === "DIRECT" ? "rule-set-direct" : `rule-set-${sanitizeTag(detour)}`;
+  }
+
+  function defaultRuleSetHttpClientTag() {
+    const firstRemote = activeRuleSets().find((ruleSet) => ruleSet.type === "remote");
+    return firstRemote ? ruleSetHttpClientTag(firstRemote) : "";
   }
 
   function normalizeRuleSetUrl(url) {
@@ -2081,11 +3313,6 @@
     const duplicates = tags.filter((tag, index) => tags.indexOf(tag) !== index);
     const targetTags = new Set(tags);
     const ruleSetTags = new Set((config.route.rule_set || []).map((item) => item.tag));
-    const disabledRemoteRuleSetTags = new Set(
-      ruleSetMode() !== "offline"
-        ? []
-        : state.ruleSets.filter((ruleSet) => ruleSet.enabled && ruleSet.type === "remote").map((ruleSet) => ruleSet.tag),
-    );
 
     if (!state.nodes.length) {
       warnings.push("尚未导入节点，PROXY/AUTO 分组只能回落到 DIRECT。");
@@ -2097,6 +3324,18 @@
 
     if (duplicates.length) {
       warnings.push(`存在重复 outbound tag: ${unique(duplicates).join(", ")}`);
+    }
+
+    for (const ruleSet of state.ruleSets.filter((item) => item.enabled)) {
+      if (ruleSet.type === "remote" && !String(ruleSet.url || "").trim()) {
+        warnings.push(`remote 规则集 ${ruleSet.tag} 缺少 URL。`);
+      }
+      if (ruleSet.type === "local" && !String(ruleSet.path || "").trim()) {
+        warnings.push(`local 规则集 ${ruleSet.tag} 缺少本地 path。`);
+      }
+      if (ruleSet.type === "inline" && !parseInlineRules(ruleSet.inlineRules).length) {
+        warnings.push(`inline 规则集 ${ruleSet.tag} 没有有效的内联规则。`);
+      }
     }
 
     for (const group of state.groups.filter((item) => item.enabled)) {
@@ -2117,7 +3356,6 @@
       }
       if (rule.conditionType === "rule_set") {
         for (const tag of splitList(rule.conditionValue)) {
-          if (disabledRemoteRuleSetTags.has(tag)) continue;
           if (!ruleSetTags.has(tag)) {
             warnings.push(`规则 ${rule.name || rule.id} 使用了未启用的规则集 ${tag}。`);
           }
@@ -2136,6 +3374,9 @@
       if (node.utlsFingerprint && !isValidUtlsFingerprint(node.utlsFingerprint)) {
         warnings.push(`节点 ${node.tag} 的 uTLS 指纹 ${node.utlsFingerprint} 不是 sing-box 支持的枚举，生成时会忽略。`);
       }
+      if (node.type === "anytls" && !String(node.password || "").trim()) {
+        warnings.push(`节点 ${node.tag}（anytls）缺少密码，sing-box 能启动但该节点无法连接。`);
+      }
       if (node.detour) {
         if (node.detour === node.tag) {
           warnings.push(`节点 ${node.tag} 的链式上游不能指向自己。`);
@@ -2153,6 +3394,91 @@
       warnings.push("启用 Fake-IP 时建议同时启用 cache_file，以便保存映射。");
     }
 
+    if (config.dns) {
+      const dnsServerTags = new Set((config.dns.servers || []).map((server) => server.tag).filter(Boolean));
+      if (config.dns.final && !dnsServerTags.has(config.dns.final)) {
+        warnings.push(`DNS 默认服务器 ${config.dns.final} 不存在。`);
+      }
+      if (config.route?.default_domain_resolver && !dnsServerTags.has(config.route.default_domain_resolver)) {
+        warnings.push(`route.default_domain_resolver 引用了不存在的 DNS 服务器 ${config.route.default_domain_resolver}。`);
+      }
+      for (const server of config.dns.servers || []) {
+        if (server.domain_resolver && typeof server.domain_resolver === "string" && !dnsServerTags.has(server.domain_resolver)) {
+          warnings.push(`DNS server ${server.tag || server.type} 的 domain_resolver ${server.domain_resolver} 不存在。`);
+        }
+        if (server.detour && !targetTags.has(server.detour)) {
+          warnings.push(`DNS server ${server.tag || server.type} 的 detour ${server.detour} 不存在。`);
+        } else if (server.detour && outboundMayUseDirect(server.detour)) {
+          warnings.push(`DNS server ${server.tag || server.type} 的 detour ${server.detour} 包含 DIRECT 路径，可能造成 DNS 泄露。`);
+        }
+      }
+      let hasEvaluate = false;
+      for (const rule of config.dns.rules || []) {
+        if (rule.server && !dnsServerTags.has(rule.server)) {
+          warnings.push(`DNS rule 指向不存在的服务器 ${rule.server}。`);
+        }
+        if (Array.isArray(rule.rule_set)) {
+          for (const tag of rule.rule_set) {
+            if (!ruleSetTags.has(tag)) warnings.push(`DNS rule 使用了未启用的规则集 ${tag}。`);
+          }
+        }
+        if (rule.action === "evaluate") hasEvaluate = true;
+        if (rule.match_response && !hasEvaluate) {
+          warnings.push("DNS match_response 规则前需要有顶层 evaluate 规则。");
+        }
+      }
+    }
+
+    for (const client of config.http_clients || []) {
+      if (client.detour && !targetTags.has(client.detour)) {
+        warnings.push(`HTTP client ${client.tag || "未命名"} 的 detour ${client.detour} 不存在。`);
+      } else if (client.detour && outboundMayUseDirect(client.detour)) {
+        warnings.push(`HTTP client ${client.tag || "未命名"} 的 detour ${client.detour} 包含 DIRECT 路径。`);
+      }
+    }
+
+    if (state.settings.stunMode === "proxy") {
+      const stunOutbound = secureProxyOutbound(state.settings.stunDetour);
+      if (!targetTags.has(stunOutbound)) {
+        warnings.push(`STUN 代理出站 ${stunOutbound} 不存在。`);
+      } else if (outboundMayUseDirect(stunOutbound)) {
+        warnings.push(`STUN 代理出站 ${stunOutbound} 包含 DIRECT 路径，可能暴露真实公网 IP。`);
+      }
+    } else if (state.settings.stunMode === "allow") {
+      warnings.push("STUN/DTLS 当前跟随普通路由，直连规则可能暴露真实公网 IP。");
+    }
+
+    if (state.settings.ntpRouteMode === "outbound" && !targetTags.has(state.settings.ntpRouteOutbound)) {
+      warnings.push(`NTP 路由出站 ${state.settings.ntpRouteOutbound || "未设置"} 不存在。`);
+    }
+    if (config.ntp?.detour && !targetTags.has(config.ntp.detour)) {
+      warnings.push(`NTP detour ${config.ntp.detour} 不存在。`);
+    }
+    if (config.ntp?.domain_resolver && config.dns && !(config.dns.servers || []).some((server) => server.tag === config.ntp.domain_resolver)) {
+      warnings.push(`NTP domain_resolver ${config.ntp.domain_resolver} 不存在。`);
+    }
+
+    if (state.settings.enableHighRiskFirewall) {
+      const customTcp = parsePortExpression(state.settings.firewallCustomTcpPorts);
+      const customUdp = parsePortExpression(state.settings.firewallCustomUdpPorts);
+      if (customTcp.invalid.length) warnings.push(`自定义 TCP 端口格式无效: ${customTcp.invalid.join(", ")}。`);
+      if (customUdp.invalid.length) warnings.push(`自定义 UDP 端口格式无效: ${customUdp.invalid.join(", ")}。`);
+      if (state.settings.dnsHijack && (portExpressionContains(customTcp, 53) || portExpressionContains(customUdp, 53))) {
+        warnings.push("自定义防火墙包含端口 53；DNS hijack 规则会优先处理常规 DNS，但不建议重复配置。");
+      }
+      if (state.settings.ntpRouteMode !== "follow" && portExpressionContains(customUdp, 123)) warnings.push("自定义 UDP 防火墙包含 123；NTP 例外规则会优先放行，但不建议重复配置。");
+      if (!state.settings.blockQuic && portExpressionContains(customUdp, 443)) warnings.push("自定义 UDP 防火墙包含 443，会阻断已允许的 QUIC/HTTP3。");
+      const stunPorts = parsePortList(state.settings.stunPorts, [3478, 5349, 5350, 19302, 10000]);
+      if (state.settings.stunMode === "proxy" && stunPorts.some((port) => portExpressionContains(customUdp, port))) {
+        warnings.push("自定义 UDP 防火墙与 STUN 代理端口重叠；全局拦截模式会导致游戏语音或 NAT 检测失败。");
+      }
+      if (portExpressionContains(customTcp, 80) || portExpressionContains(customTcp, 443)) warnings.push("自定义 TCP 防火墙包含 80/443，可能阻断普通网页访问。");
+    }
+
+    if (state.settings.defaultDomainResolver === "ggdns" && state.nodes.some((node) => serverNeedsDomainResolver(node.server))) {
+      warnings.push("默认域名解析器为 ggdns，但存在域名形式的代理节点；请将节点 server 改为 IP 或提供静态自举，避免代理 DNS 启动循环。");
+    }
+
     warnings.push(...validateSingBox114Compatibility(config));
 
     if (!targetTags.has(state.settings.finalOutbound)) {
@@ -2166,6 +3492,16 @@
     }
 
     return unique(warnings);
+  }
+
+  function outboundMayUseDirect(tag, seen = new Set()) {
+    if (!tag || tag === "DIRECT") return tag === "DIRECT";
+    if (seen.has(tag)) return false;
+    seen.add(tag);
+    if (state.nodes.some((node) => node.tag === tag)) return false;
+    const group = state.groups.find((item) => item.enabled && item.tag === tag);
+    if (!group) return false;
+    return resolveGroupMembers(group).some((member) => outboundMayUseDirect(member, new Set(seen)));
   }
 
   function validateDetourChains() {
@@ -2202,6 +3538,12 @@
     }
 
     for (const inbound of config.inbounds || []) {
+      if (targetsSingBox115() && inbound.type === "tun" && "stack" in inbound) {
+        warnings.push(`入站 ${inbound.tag || inbound.type} 的 stack 在 1.15 已弃用，1.17 将移除，请删除以使用 sing-tun 自有网络栈。`);
+      }
+      if (!targetsSingBox115() && inbound.type === "tun" && "multi_queue" in inbound) {
+        warnings.push(`入站 ${inbound.tag || inbound.type} 的 multi_queue 需要 sing-box 1.15+。`);
+      }
       if ("sniff" in inbound || "sniff_override_destination" in inbound || "domain_strategy" in inbound) {
         warnings.push(`入站 ${inbound.tag || inbound.type} 包含 1.13+ 已移除的 legacy inbound 字段。`);
       }
@@ -2278,6 +3620,7 @@
     typeSelect.addEventListener("change", () => {
       const nextNode = collectNodeForm(node);
       nextNode.type = typeSelect.value;
+      if (protocolRequiresTls(nextNode.type)) nextNode.tlsEnabled = true;
       renderNodeForm(nextNode);
     });
   }
@@ -2449,6 +3792,7 @@
       ], "groupType")}
       ${checkboxField("启用", "dialog.enabled", group.enabled !== false, "groupEnabled")}
       ${checkboxField("包含全部节点", "dialog.includeAllNodes", Boolean(group.includeAllNodes), "groupIncludeAllNodes")}
+      ${checkboxField("无成员时允许 DIRECT 回退", "dialog.allowDirectFallback", group.allowDirectFallback !== false, "groupAllowDirectFallback", "DNS/安全专用组建议关闭，避免节点为空时静默直连。")}
       ${selectField("默认成员", "dialog.default", group.default || "", [["", "自动"], ...memberOptions.map((tag) => [tag, tag])], "groupDefault")}
       ${textField("测速 URL", "dialog.url", group.url || "https://www.gstatic.com/generate_204", "urltest 使用", "groupUrl")}
       ${textField("测速间隔", "dialog.interval", group.interval || "10m", "例如 10m", "groupInterval")}
@@ -2552,6 +3896,7 @@
       type: valueOf("groupType") || "selector",
       enabled: checkedOf("groupEnabled"),
       includeAllNodes: checkedOf("groupIncludeAllNodes"),
+      allowDirectFallback: checkedOf("groupAllowDirectFallback"),
       members: Array.from(els.groupFormFields.querySelectorAll("[data-member]:checked")).map((item) => item.dataset.member),
       default: valueOf("groupDefault"),
       url: valueOf("groupUrl"),
@@ -2584,6 +3929,7 @@
       interval: "10m",
       tolerance: 50,
       interruptExistConnections: true,
+      allowDirectFallback: true,
       enabled: true,
       ...overrides,
     };
@@ -2677,7 +4023,7 @@
         ["remote", "remote"],
         ["local", "local"],
         ["inline", "inline"],
-      ], "ruleSetType")}
+      ], "ruleSetType", "这里选择的类型会原样写入最终配置，不会被 DNS 页面改变。")}
       ${checkboxField("启用", "dialog.enabled", ruleSet.enabled !== false, "ruleSetEnabled")}
       ${selectField("格式", "dialog.format", ruleSet.format || "binary", [
         ["binary", "binary SRS"],
@@ -2685,20 +4031,21 @@
       ], "ruleSetFormat")}
       ${textField("URL", "dialog.url", ruleSet.url || "", "remote 使用", "ruleSetUrl")}
       ${textField("本地路径", "dialog.path", ruleSet.path || "", "local 使用", "ruleSetPath")}
-      ${selectField("下载 HTTP client", "dialog.downloadDetour", ruleSet.downloadDetour || "DIRECT", outboundTargetOptions(), "ruleSetDetour")}
+      ${selectField("remote 下载出站", "dialog.downloadDetour", ruleSet.downloadDetour || "DIRECT", ruleSetDownloadOptions(ruleSet.downloadDetour), "ruleSetDetour", "仅 remote 生效。DIRECT 直连下载，也可以选择节点或分流组。相同出站会自动复用 HTTP client。")}
       ${textField("更新间隔", "dialog.updateInterval", ruleSet.updateInterval || "1d", "例如 1d", "ruleSetUpdateInterval")}
       <div class="field full">
         <label for="ruleSetInline">内联规则 JSON</label>
         <textarea id="ruleSetInline" placeholder='[{"domain_suffix":["example.com"]}]'>${escapeHtml(ruleSet.inlineRules || "")}</textarea>
-        <small>remote 类型会使用 sing-box 1.14 的 http_client 下载，默认直连并缓存。</small>
+        <small>remote 使用 URL 和上方选择的下载出站；local 使用本地路径；inline 使用这里的 JSON。非当前类型字段不会写入最终配置。</small>
       </div>
     `;
   }
 
   function saveRuleSetFromDialog(event) {
     event.preventDefault();
+    const previousRuleSet = currentRuleSetId ? state.ruleSets.find((item) => item.id === currentRuleSetId) : null;
     const ruleSet = {
-      ...(currentRuleSetId ? state.ruleSets.find((item) => item.id === currentRuleSetId) : createRuleSet()),
+      ...(previousRuleSet || createRuleSet()),
       tag: uniqueRuleSetTag(valueOf("ruleSetTag") || `ruleset-${state.ruleSets.length + 1}`, currentRuleSetId),
       type: valueOf("ruleSetType") || "remote",
       enabled: checkedOf("ruleSetEnabled"),
@@ -2713,6 +4060,9 @@
     if (currentRuleSetId) {
       const index = state.ruleSets.findIndex((item) => item.id === currentRuleSetId);
       state.ruleSets[index] = ruleSet;
+      if (previousRuleSet?.tag && previousRuleSet.tag !== ruleSet.tag) {
+        replaceRuleSetReferences(previousRuleSet.tag, ruleSet.tag);
+      }
     } else {
       state.ruleSets.push(ruleSet);
     }
@@ -2720,6 +4070,17 @@
     els.ruleSetDialog.close();
     render();
     showToast("规则集已保存");
+  }
+
+  function replaceRuleSetReferences(previousTag, nextTag) {
+    for (const key of DNS_PRESET_RULESET_SETTING_KEYS) {
+      const values = splitList(state.settings[key]).map((tag) => tag === previousTag ? nextTag : tag);
+      state.settings[key] = unique(values).join(", ");
+    }
+    for (const rule of state.rules) {
+      if (rule.conditionType !== "rule_set") continue;
+      rule.conditionValue = unique(splitList(rule.conditionValue).map((tag) => tag === previousTag ? nextTag : tag)).join(", ");
+    }
   }
 
   function createRuleSet(overrides = {}) {
@@ -2767,27 +4128,60 @@
     showToast(`从文件导入 ${result.added} 个节点`);
   }
 
-  function importText(text, source) {
-    const before = state.nodes.length;
+  async function handleRulesetHubFile(event) {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file) return;
+
+    try {
+      const hub = importRulesetHubPayload(JSON.parse(await file.text()), file.name);
+      showToast(`规则集中心导入完成：${hub.list.length} 项`);
+    } catch (error) {
+      showToast(`规则集中心导入失败：${error.message || error}`);
+    }
+  }
+
+  function importText(text, source, subscription = null) {
     const parsed = parseImportText(text, source);
-    const usedTags = new Set(state.nodes.map((node) => node.tag));
+    if (subscription && !parsed.nodes.length) throw new Error("订阅中没有可识别的节点，已保留原文件夹内容");
+    const folder = subscription
+      ? state.nodeFolders.find((item) => item.id === subscription.folderId) || normalizeNodeFolder({ name: subscription.name })
+      : null;
+    const previousNodes = folder ? state.nodes.filter((node) => node.folderId === folder.id) : [];
+    const remainingNodes = folder ? state.nodes.filter((node) => node.folderId !== folder.id) : state.nodes;
+    const usedTags = new Set(remainingNodes.map((node) => node.tag));
     const importedTagMap = new Map();
 
     for (const node of parsed.nodes) {
       node.id = uid("node");
       const originalTag = node.tag || `${node.type}-${usedTags.size + 1}`;
-      node.tag = uniqueTagFromSet(originalTag, usedTags);
+      const previous = previousNodes.find((item) => item.subscriptionTag === originalTag && !usedTags.has(item.tag));
+      node.tag = uniqueTagFromSet(previous?.tag || originalTag, usedTags);
+      if (subscription) {
+        node.subscriptionTag = originalTag;
+        node.folderId = folder.id;
+        if (previous) node.id = previous.id;
+      }
       usedTags.add(node.tag);
       importedTagMap.set(originalTag, node.tag);
     }
 
+    const importedNodes = [];
     for (const node of parsed.nodes) {
       if (node.detour && importedTagMap.has(node.detour)) {
         node.detour = importedTagMap.get(node.detour);
       }
       node.source = source || node.source || "import";
-      state.nodes.push(normalizeNode(node));
+      importedNodes.push(normalizeNode(node));
     }
+
+    if (folder) {
+      folder.name = subscription.name;
+      if (!state.nodeFolders.some((item) => item.id === folder.id)) state.nodeFolders.push(folder);
+      subscription.folderId = folder.id;
+    }
+    state.nodes = [...remainingNodes, ...importedNodes];
+    state.ui.selectedNodeIds = getSelectedNodeIds();
 
     const existingRuleSetTags = new Set(state.ruleSets.map((item) => item.tag));
     for (const ruleSet of parsed.ruleSets || []) {
@@ -2796,7 +4190,7 @@
       }
     }
 
-    return { added: state.nodes.length - before };
+    return { added: importedNodes.length };
   }
 
   function parseImportText(text, source) {
@@ -2842,7 +4236,7 @@
     }
 
     const lines = decoded
-      .split(/\r?\n|\s+(?=(?:ss|vmess|vless|trojan|hysteria2|hy2|tuic|socks|http):\/\/)/)
+      .split(/\r?\n|\s+(?=(?:ss|vmess|vless|trojan|hysteria2|hy2|tuic|anytls|socks|http):\/\/)/)
       .map((line) => line.trim())
       .filter(Boolean);
 
@@ -3100,7 +4494,7 @@
     const realityOpts = pickObject(proxy, ["reality-opts", "realityOpts"]);
     const wsHeaders = pickObject(wsOpts, ["headers"]);
     const httpHeaders = pickObject(httpOpts, ["headers"]);
-    const tlsEnabled = toBoolean(pick(proxy, ["tls"])) || Object.keys(realityOpts).length > 0 || ["trojan", "hysteria2", "tuic"].includes(type);
+    const tlsEnabled = toBoolean(pick(proxy, ["tls"])) || Object.keys(realityOpts).length > 0 || protocolRequiresTls(type);
     const server = valueToText(pick(proxy, ["server", "address"]));
     const port = Number(pick(proxy, ["port", "server-port", "server_port"])) || defaultMihomoPort(type, tlsEnabled);
 
@@ -3137,8 +4531,11 @@
       node.uuid = valueToText(pick(proxy, ["uuid"]));
       node.flow = valueToText(pick(proxy, ["flow"]));
       node.packetEncoding = valueToText(pick(proxy, ["packet-encoding", "packetEncoding"])) || "xudp";
-    } else if (type === "trojan" || type === "hysteria2") {
+    } else if (type === "trojan" || type === "hysteria2" || type === "anytls") {
       node.password = valueToText(pick(proxy, ["password"]));
+    } else if (type === "mieru") {
+      node.username = valueToText(pick(proxy, ["username", "user"]));
+      node.password = valueToText(pick(proxy, ["password", "pass"]));
     } else if (type === "tuic") {
       node.uuid = valueToText(pick(proxy, ["uuid"]));
       node.password = valueToText(pick(proxy, ["password"]));
@@ -3165,12 +4562,14 @@
       socks: "socks",
       socks5: "socks",
       http: "http",
+      anytls: "anytls",
+      mieru: "mieru",
     };
     return map[value] || "";
   }
 
   function defaultMihomoPort(type, tlsEnabled) {
-    if (tlsEnabled || ["trojan", "hysteria2", "tuic"].includes(type)) return 443;
+    if (tlsEnabled || protocolRequiresTls(type)) return 443;
     return type === "http" ? 80 : 443;
   }
 
@@ -3219,6 +4618,7 @@
     if (/^vless:\/\//i.test(value)) return parseStandardUrl(value, "vless", source);
     if (/^trojan:\/\//i.test(value)) return parseStandardUrl(value, "trojan", source);
     if (/^(hysteria2|hy2):\/\//i.test(value)) return parseStandardUrl(value.replace(/^hy2:\/\//i, "hysteria2://"), "hysteria2", source);
+    if (/^anytls:\/\//i.test(value)) return parseStandardUrl(value, "anytls", source);
     if (/^tuic:\/\//i.test(value)) return parseTuicUrl(value, source);
     if (/^(socks|socks5):\/\//i.test(value)) return parseStandardUrl(value.replace(/^socks5:\/\//i, "socks://"), "socks", source);
     if (/^http:\/\//i.test(value)) return parseStandardUrl(value, "http", source);
@@ -3302,7 +4702,7 @@
         server: url.hostname,
         serverPort: Number(url.port) || defaultPortFor(type, params),
         uuid: type === "vless" ? decodeURIComponent(url.username || "") : "",
-        password: type === "trojan" || type === "hysteria2" ? decodeURIComponent(url.username || "") : decodeURIComponent(url.password || ""),
+        password: ["trojan", "hysteria2", "anytls"].includes(type) ? decodeURIComponent(url.username || url.password || "") : decodeURIComponent(url.password || ""),
         username: type === "socks" || type === "http" ? decodeURIComponent(url.username || "") : "",
         transportType: normalizeTransportType(params.get("type") || params.get("transport") || "tcp"),
         path: params.get("path") || "",
@@ -3410,30 +4810,51 @@
       showToast("请输入订阅 URL");
       return;
     }
-    fetchSubscription(url);
+    let sub = state.subscriptions.find((item) => item.url === url);
+    if (!sub) {
+      sub = {
+        id: uid("sub"),
+        name: document.getElementById("subscriptionNameInput")?.value.trim() || "订阅",
+        url,
+        createdAt: new Date().toISOString(),
+      };
+      state.subscriptions.push(sub);
+      render();
+    }
+    return fetchSubscription(sub);
   }
 
   function fetchSubscriptionById(id) {
     const sub = state.subscriptions.find((item) => item.id === id);
     if (!sub) return;
-    fetchSubscription(sub.url);
+    return fetchSubscription(sub);
   }
 
-  async function fetchSubscription(url) {
+  const fetchingSubscriptions = new Set();
+
+  async function fetchSubscription(sub) {
+    if (fetchingSubscriptions.has(sub.id)) {
+      showToast("该订阅正在抓取，请稍候");
+      return;
+    }
+    fetchingSubscriptions.add(sub.id);
     try {
       showToast("正在抓取订阅");
-      const response = await fetch(url, {
+      const response = await fetch(sub.url, {
         headers: {
           Accept: "text/plain, application/json;q=0.9, */*;q=0.8",
         },
       });
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
       const text = await response.text();
-      const result = importText(text, url);
+      if (!state.subscriptions.includes(sub)) return;
+      const result = importText(text, sub.url, sub);
       render();
-      showToast(`订阅抓取完成，导入 ${result.added} 个节点`);
+      showToast(`订阅抓取完成，已更新「${sub.name}」文件夹，共 ${result.added} 个节点`);
     } catch (error) {
       showToast(`抓取失败：${error.message}。可复制订阅内容后粘贴导入。`);
+    } finally {
+      fetchingSubscriptions.delete(sub.id);
     }
   }
 
@@ -3469,6 +4890,347 @@
     ensureDefaultGroups();
     render();
     showToast("模板已应用");
+  }
+
+  function applyDnsPreset(id, askForConfirmation = false) {
+    const builtin = DNS_PRESETS[id];
+    const custom = state.savedDnsPresets.find((item) => item.id === id);
+    const preset = builtin || custom;
+    if (!preset) return;
+    if (askForConfirmation && !confirm(`应用“${preset.name}”预设？DNS、规则集和路由联动设置会被更新，节点与普通路由规则会保留。`)) return;
+
+    if (builtin) {
+      const ruleSetTags = ensureDnsPresetRuleSets("DNS-PROXY");
+      state.settings = {
+        ...state.settings,
+        ...preset.settings,
+        dnsLocalRuleSets: [ruleSetTags.private, ruleSetTags.cn].filter(Boolean).join(", "),
+        dnsRejectRuleSets: [ruleSetTags.ads, ruleSetTags.doh, ruleSetTags.httpdns].filter(Boolean).join(", "),
+        dnsBypassRuleSets: [ruleSetTags.doh, ruleSetTags.httpdns].filter(Boolean).join(", "),
+        blockWebRtc: preset.settings.stunMode === "reject",
+      };
+    } else {
+      mergeDnsPresetRuleSets(preset.ruleSets);
+      state.settings = {
+        ...state.settings,
+        ...clone(preset.settings),
+        blockWebRtc: preset.settings.stunMode === "reject",
+      };
+    }
+
+    if (dnsPresetNeedsProxyGroup(preset.settings, builtin ? builtinDnsPresetRuleSets() : preset.ruleSets)) ensureDnsProxyGroup();
+    state = normalizeState(state);
+    render();
+    showToast(`已应用 ${preset.name} 预设`);
+  }
+
+  function saveCurrentDnsPresetFromInputs() {
+    const nameInput = document.getElementById("dnsPresetNameInput");
+    const descriptionInput = document.getElementById("dnsPresetDescriptionInput");
+    const preset = saveCurrentDnsPreset(nameInput?.value.trim(), descriptionInput?.value.trim());
+    if (nameInput) nameInput.value = "";
+    if (descriptionInput) descriptionInput.value = "";
+    render();
+    showToast(`DNS 预设“${preset.name}”已保存`);
+  }
+
+  function saveCurrentDnsPreset(name, description = "") {
+    const preset = normalizeDnsPreset({
+      id: uid("dns-preset"),
+      name: name || `DNS 预设 ${state.savedDnsPresets.length + 1}`,
+      description,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      settings: captureDnsPresetSettings(),
+      ruleSets: captureDnsPresetRuleSets(),
+    });
+    state.savedDnsPresets.unshift(preset);
+    return preset;
+  }
+
+  function captureDnsPresetSettings() {
+    const settings = {};
+    for (const key of DNS_PRESET_SETTING_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(state.settings, key)) settings[key] = clone(state.settings[key]);
+    }
+    return settings;
+  }
+
+  function captureDnsPresetRuleSets(settings = state.settings) {
+    const tags = new Set();
+    for (const key of DNS_PRESET_RULESET_SETTING_KEYS) {
+      splitList(settings[key]).forEach((tag) => tags.add(tag));
+    }
+    return state.ruleSets
+      .filter((ruleSet) => tags.has(ruleSet.tag))
+      .map((ruleSet) => serializeDnsPresetRuleSet(ruleSet));
+  }
+
+  function serializeDnsPresetRuleSet(ruleSet) {
+    return {
+      tag: ruleSet.tag,
+      type: ruleSet.type || "remote",
+      format: ruleSet.format || "binary",
+      url: ruleSet.url || "",
+      path: ruleSet.path || "",
+      downloadDetour: ruleSet.downloadDetour || "DIRECT",
+      updateInterval: ruleSet.updateInterval || "1d",
+      inlineRules: ruleSet.inlineRules || "",
+      enabled: ruleSet.enabled !== false,
+    };
+  }
+
+  function mergeDnsPresetRuleSets(ruleSets) {
+    for (const descriptor of ruleSets || []) {
+      const existing = state.ruleSets.find((ruleSet) => ruleSet.tag === descriptor.tag);
+      if (existing) {
+        existing.enabled = true;
+        if (existing.type === "remote" && descriptor.downloadDetour) {
+          existing.downloadDetour = descriptor.downloadDetour;
+        }
+        continue;
+      }
+      state.ruleSets.push(normalizeRuleSet({
+        id: uid("ruleset"),
+        ...descriptor,
+      }));
+    }
+  }
+
+  function dnsPresetNeedsProxyGroup(settings, ruleSets = []) {
+    return [settings.dnsRemoteDetour, settings.dnsBackupDetour, settings.stunDetour].includes("DNS-PROXY")
+      || ruleSets.some((ruleSet) => ruleSet.downloadDetour === "DNS-PROXY");
+  }
+
+  function exportDnsPreset(id) {
+    const portable = portableDnsPreset(id);
+    if (!portable) return;
+    downloadJson(`${safeFileName(portable.name || "dns-preset")}.dns-preset.json`, {
+      schema: DNS_PRESET_SCHEMA,
+      version: DNS_PRESET_VERSION,
+      exportedAt: new Date().toISOString(),
+      preset: portable,
+    });
+    showToast("DNS 预设已导出");
+  }
+
+  function exportAllDnsPresets() {
+    if (!state.savedDnsPresets.length) {
+      showToast("还没有自定义 DNS 预设");
+      return;
+    }
+    downloadJson("singbox-dns-presets.json", {
+      schema: DNS_PRESET_SCHEMA,
+      version: DNS_PRESET_VERSION,
+      exportedAt: new Date().toISOString(),
+      presets: state.savedDnsPresets.map((preset) => clone(preset)),
+    });
+    showToast(`已导出 ${state.savedDnsPresets.length} 个 DNS 预设`);
+  }
+
+  function portableDnsPreset(id) {
+    const custom = state.savedDnsPresets.find((item) => item.id === id);
+    if (custom) return clone(custom);
+    const builtin = DNS_PRESETS[id];
+    if (!builtin) return null;
+    return {
+      id: `builtin-${id}`,
+      name: builtin.name,
+      description: builtin.description,
+      source: "custom",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      settings: clone(builtin.settings),
+      ruleSets: builtinDnsPresetRuleSets(),
+    };
+  }
+
+  function builtinDnsPresetRuleSets() {
+    return DNS_PRESET_RULESETS.map((spec) => {
+      const entry = findRulesetHubEntry(spec.type, spec.name) || { ...spec, count: 0 };
+      return {
+        tag: hubRulesetTag(entry, "binary"),
+        type: "remote",
+        format: "binary",
+        url: hubRulesetUrl(entry, "binary"),
+        downloadDetour: "DNS-PROXY",
+        updateInterval: "1d",
+        enabled: true,
+      };
+    });
+  }
+
+  function importDnsPresetPayload(payload) {
+    if (!payload || typeof payload !== "object") throw new Error("文件内容不是有效 JSON 对象");
+    if (payload.schema && payload.schema !== DNS_PRESET_SCHEMA) throw new Error("不是 sing-box DNS 预设文件");
+    if (Number(payload.version || DNS_PRESET_VERSION) > DNS_PRESET_VERSION) throw new Error("预设版本高于当前支持版本");
+
+    const items = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payload.presets)
+        ? payload.presets
+        : payload.preset
+          ? [payload.preset]
+          : payload.settings
+            ? [payload]
+            : [];
+    if (!items.length) throw new Error("文件中没有 DNS 预设");
+
+    let added = 0;
+    let updated = 0;
+    for (const item of items) {
+      let preset = normalizeDnsPreset(item);
+      if (!preset) continue;
+      if (preset.id.startsWith("builtin-") || Object.prototype.hasOwnProperty.call(DNS_PRESETS, preset.id)) {
+        preset = normalizeDnsPreset(preset, { forceNewId: true });
+      }
+      const index = state.savedDnsPresets.findIndex((entry) => entry.id === preset.id);
+      if (index === -1) {
+        state.savedDnsPresets.unshift(preset);
+        added += 1;
+      } else {
+        state.savedDnsPresets[index] = preset;
+        updated += 1;
+      }
+    }
+    if (!added && !updated) throw new Error("没有可导入的有效 DNS 预设");
+    return { added, updated };
+  }
+
+  async function handleDnsPresetFile(event) {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const result = importDnsPresetPayload(JSON.parse(await file.text()));
+      render();
+      showToast(`DNS 预设导入完成：新增 ${result.added}，更新 ${result.updated}`);
+    } catch (error) {
+      showToast(`DNS 预设导入失败：${error.message}`);
+    }
+  }
+
+  function deleteDnsPreset(id) {
+    const preset = state.savedDnsPresets.find((item) => item.id === id);
+    if (!preset) return;
+    if (!confirm(`删除 DNS 预设“${preset.name}”？`)) return;
+    state.savedDnsPresets = state.savedDnsPresets.filter((item) => item.id !== id);
+    render();
+    showToast("DNS 预设已删除");
+  }
+
+  function clearDnsPresetSearch() {
+    state.ui.dnsPresetKeyword = "";
+    state.ui.dnsPresetSource = "all";
+    render();
+  }
+
+  function ensureDnsPresetRuleSets(downloadDetour = "DIRECT") {
+    const tags = {};
+    for (const spec of DNS_PRESET_RULESETS) {
+      const entry = findRulesetHubEntry(spec.type, spec.name) || { ...spec, count: 0 };
+      const ruleSet = ensureHubRuleset(entry, "binary");
+      ruleSet.enabled = true;
+      if (ruleSet.type === "remote") ruleSet.downloadDetour = downloadDetour;
+      if (spec.name === "private") tags.private = ruleSet.tag;
+      if (spec.name === "cn") tags.cn = ruleSet.tag;
+      if (spec.name === "category-ads-all") tags.ads = ruleSet.tag;
+      if (spec.name === "category-doh") tags.doh = ruleSet.tag;
+      if (spec.name === "category-httpdns-cn") tags.httpdns = ruleSet.tag;
+    }
+    return tags;
+  }
+
+  function ensureDnsProxyGroup() {
+    let group = state.groups.find((item) => item.tag === "DNS-PROXY");
+    const firstNode = state.nodes[0]?.tag || "";
+    if (!group) {
+      group = createGroup({
+        tag: "DNS-PROXY",
+        type: "selector",
+        includeAllNodes: true,
+        members: [],
+        default: firstNode,
+        interruptExistConnections: true,
+        allowDirectFallback: false,
+        enabled: true,
+      });
+      state.groups.unshift(group);
+      return group;
+    }
+
+    group.type = "selector";
+    group.includeAllNodes = true;
+    group.members = (group.members || []).filter((tag) => tag !== "DIRECT");
+    group.allowDirectFallback = false;
+    group.enabled = true;
+    if (!group.default || group.default === "DIRECT") group.default = firstNode;
+    return group;
+  }
+
+  function dnsPresetCatalog() {
+    const builtin = Object.entries(DNS_PRESETS).map(([id, preset]) => ({
+      id,
+      source: "builtin",
+      ...preset,
+    }));
+    const custom = [...state.savedDnsPresets]
+      .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
+      .map((preset) => ({ ...preset, source: "custom" }));
+    return [...builtin, ...custom];
+  }
+
+  function filteredDnsPresets(keywordValue = state.ui.dnsPresetKeyword, sourceValue = state.ui.dnsPresetSource) {
+    const keyword = String(keywordValue || "").trim().toLowerCase();
+    const source = sourceValue || "all";
+    return dnsPresetCatalog().filter((preset) => {
+      if (source !== "all" && preset.source !== source) return false;
+      if (!keyword) return true;
+      const haystack = [
+        preset.name,
+        preset.description,
+        ...(preset.points || []),
+        ...dnsPresetTraits(preset.settings),
+        ...dnsPresetGeneratedPoints(preset.settings),
+      ].join(" ").toLowerCase();
+      return haystack.includes(keyword);
+    });
+  }
+
+  function dnsPresetLibrarySummary() {
+    const visible = filteredDnsPresets().length;
+    return `显示 ${visible} / ${dnsPresetCatalog().length}，我的预设 ${state.savedDnsPresets.length} 个`;
+  }
+
+  function dnsPresetTraits(settings = {}) {
+    const stunLabels = { reject: "STUN 拒绝", proxy: "STUN 代理", allow: "STUN 跟随路由" };
+    return [
+      settings.fakeIp ? "Fake-IP" : "真实 IP",
+      stunLabels[settings.stunMode] || "STUN 未指定",
+      settings.dnsStrategy || "默认策略",
+      "规则集按自身类型",
+    ];
+  }
+
+  function dnsPresetGeneratedPoints(settings = {}) {
+    const finalDns = settings.dnsFinal || "未指定";
+    const detour = settings.dnsRemoteDetour || "DIRECT";
+    return [
+      `默认 DNS：${finalDns}`,
+      `远程 DNS 出站：${detour}`,
+      settings.blockKnownDnsBypass ? "阻断已知 DoH/HTTPDNS 绕过" : "不阻断已知 DoH/HTTPDNS 绕过",
+    ];
+  }
+
+  function dnsPresetMatches(presetOrId) {
+    const preset = typeof presetOrId === "string"
+      ? dnsPresetCatalog().find((item) => item.id === presetOrId)
+      : presetOrId;
+    if (!preset) return false;
+    const keys = preset.source === "custom"
+      ? Object.keys(preset.settings || {})
+      : ["dnsStrategy", "localDns", "remoteDns", "dnsFinal", "defaultDomainResolver", "fakeIp", "blockKnownDnsBypass", "stunMode", "blockQuic"];
+    return keys.every((key) => JSON.stringify(state.settings[key]) === JSON.stringify(preset.settings[key]));
   }
 
   function saveCurrentConfig() {
@@ -3608,18 +5370,75 @@
   }
 
   async function updateRulesetHub() {
+    const previous = state.rulesetHub;
     try {
       showToast("正在更新规则集中心");
-      const response = await fetch(RULESET_HUB_URL, { cache: "no-store" });
+      const response = await fetchRulesetHub();
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
-      const hub = await response.json();
-      state.rulesetHub = normalizeRulesetHub({ ...hub, updatedAt: new Date().toISOString() });
+      const hub = validateRulesetHubPayload(await response.json(), "远程规则集中心数据");
+      const updated = setRulesetHub(hub, new Date().toISOString());
+      showToast(`规则集中心已更新：${updated.list.length} 项`);
+      return updated;
+    } catch (error) {
+      const previousCount = previous?.list?.length || 0;
+      const defaultCount = DEFAULT_RULESET_HUB.list?.length || 0;
+      const fallback = previousCount >= defaultCount ? previous : DEFAULT_RULESET_HUB;
+      const preserved = normalizeRulesetHub({
+        ...fallback,
+        updatedAt: fallback.updatedAt || "preloaded",
+      });
+      state.rulesetHub = preserved;
       state.ui.rulesetHubPage = 1;
       render();
-      showToast(`规则集中心已更新：${state.rulesetHub.list.length} 项`);
-    } catch (error) {
-      showToast(`规则集中心更新失败：${error.message || error}`);
+
+      const message = error?.name === "AbortError" || error?.message === "Failed to fetch"
+        ? "浏览器跨域、网络或超时限制"
+        : error?.message || "远程服务不可用";
+      showToast(`规则集中心已保留当前索引（${message}），可导入 sing-full.json 更新`);
+      return preserved;
     }
+  }
+
+  async function fetchRulesetHub() {
+    if (window.location?.protocol === "file:") {
+      throw new Error("本地文件无法跨域更新");
+    }
+
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller && typeof setTimeout === "function"
+      ? setTimeout(() => controller.abort(), RULESET_HUB_FETCH_TIMEOUT)
+      : null;
+
+    try {
+      return await fetch(RULESET_HUB_URL, {
+        cache: "no-store",
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+    } finally {
+      if (timer !== null && typeof clearTimeout === "function") clearTimeout(timer);
+    }
+  }
+
+  function importRulesetHubPayload(payload, sourceName = "规则集中心数据") {
+    const hub = validateRulesetHubPayload(payload, sourceName);
+    return setRulesetHub(hub, new Date().toISOString());
+  }
+
+  function validateRulesetHubPayload(hub, sourceName) {
+    if (!hub || typeof hub !== "object" || Array.isArray(hub) || !Array.isArray(hub.list) || !hub.list.length) {
+      throw new Error(`${sourceName}缺少有效的 list 数组`);
+    }
+    return hub;
+  }
+
+  function setRulesetHub(hub, updatedAt) {
+    state.rulesetHub = normalizeRulesetHub({
+      ...hub,
+      updatedAt: updatedAt || hub.updatedAt || new Date().toISOString(),
+    });
+    state.ui.rulesetHubPage = 1;
+    render();
+    return state.rulesetHub;
   }
 
   function addHubRulesetFromButton(button, withRouteRule) {
@@ -3824,12 +5643,65 @@
     render();
   }
 
+  function moveItemToIndex(collection, id, targetIndex) {
+    const items = state[collection];
+    const index = items.findIndex((item) => item.id === id);
+    if (index < 0 || !Number.isInteger(targetIndex) || index === targetIndex) return;
+
+    const [item] = items.splice(index, 1);
+    const nextIndex = Math.max(0, Math.min(targetIndex, items.length));
+    items.splice(nextIndex, 0, item);
+    render();
+  }
+
   function copyConfig() {
     copyText(els.configPreview.textContent).then(() => showToast("配置已复制"));
   }
 
   function downloadConfig() {
     downloadJson("config.json", JSON.parse(els.configPreview.textContent));
+  }
+
+  // Android sing-box uses the platform VPN service. Keep a portable config,
+  // but normalize the TUN inbound to the Android-supported system stack and
+  // remove desktop-only mixed inbound when TUN is enabled.
+  function downloadAndroidConfig() {
+    const config = clone(buildConfig());
+    config.inbounds = (config.inbounds || []).map((inbound) => ({ ...inbound }));
+    const tun = config.inbounds.find((inbound) => inbound.type === "tun");
+    if (tun) {
+      if (!targetsSingBox115()) tun.stack = "mixed";
+      tun.auto_route = true;
+      tun.strict_route = true;
+      tun.address = ["172.19.0.1/30", "fdfe:dcba:9876::1/126"];
+    }
+    config.inbounds = config.inbounds.filter((inbound) => inbound.type !== "mixed" || !tun);
+    if (!config.inbounds.some((inbound) => inbound.type === "tun")) {
+      config.inbounds.push({ type: "tun", tag: "tun-in", address: ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], mtu: 9000, auto_route: true, strict_route: true, ...(targetsSingBox115() ? {} : { stack: "mixed" }) });
+    }
+    downloadJson("config.android.json", config);
+    showToast("Android 配置已生成");
+  }
+
+  // iOS sing-box clients use the Network Extension TUN service. Keep the
+  // generated profile within the 1.14+ TUN schema and avoid desktop mixed.
+  function downloadIosConfig() {
+    const config = clone(buildConfig());
+    config.inbounds = (config.inbounds || []).map((inbound) => ({ ...inbound }));
+    const tun = config.inbounds.find((inbound) => inbound.type === "tun");
+    if (tun) {
+      if (!targetsSingBox115()) tun.stack = "system";
+      tun.auto_route = true;
+      tun.strict_route = true;
+      tun.address = ["172.19.0.1/30", "fdfe:dcba:9876::1/126"];
+      tun.mtu = tun.mtu || 9000;
+    }
+    config.inbounds = config.inbounds.filter((inbound) => inbound.type !== "mixed" || !tun);
+    if (!config.inbounds.some((inbound) => inbound.type === "tun")) {
+      config.inbounds.push({ type: "tun", tag: "tun-in", address: ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], mtu: 9000, auto_route: true, strict_route: true, ...(targetsSingBox115() ? {} : { stack: "system" }) });
+    }
+    downloadJson("config.ios.json", config);
+    showToast("iOS 配置已生成");
   }
 
   function exportState() {
@@ -3918,6 +5790,15 @@
     `;
   }
 
+  function textareaField(label, bind, value, placeholder = "", id = "", help = "") {
+    return `
+      <div class="field full">
+        <label ${id ? `for="${escapeAttr(id)}"` : ""}>${fieldLabel(label, help)}</label>
+        <textarea ${id ? `id="${escapeAttr(id)}"` : ""} placeholder="${escapeAttr(placeholder)}" data-bind="${escapeAttr(bind)}">${escapeHtml(value || "")}</textarea>
+      </div>
+    `;
+  }
+
   function numberField(label, bind, value, id = "", help = "") {
     return `
       <div class="field">
@@ -3989,6 +5870,25 @@
     return unique([...groups, ...fixed, ...nodes]).map((tag) => [tag, tag]);
   }
 
+  function dnsServerTargetOptions(includeDisabled = false) {
+    const tags = ["local-dns", "ggdns", "backup-dns", "fakeip", "hosts_fix"];
+    const options = tags.map((tag) => [tag, tag]);
+    return includeDisabled ? [["", "关闭"], ...options] : options;
+  }
+
+  function dnsDetourOptions() {
+    return outboundTargetOptions().map(([value]) => [value, value === "DIRECT" ? "DIRECT（不写 detour）" : value]);
+  }
+
+  function ruleSetDownloadOptions(current) {
+    const options = outboundTargetOptions();
+    const value = String(current || "DIRECT").trim() || "DIRECT";
+    if (!options.some(([option]) => option === value)) {
+      options.unshift([value, `${value}（当前不存在）`]);
+    }
+    return options;
+  }
+
   function chainOutboundOptions(nodeId = null) {
     const currentTag = nodeId ? state.nodes.find((node) => node.id === nodeId)?.tag : "";
     const nodes = state.nodes
@@ -4022,7 +5922,7 @@
       members.push(...state.nodes.map((node) => node.tag));
     }
     members.push(...(group.members || []));
-    if (!members.length && group.tag !== "DIRECT") members.push("DIRECT");
+    if (!members.length && group.tag !== "DIRECT" && group.allowDirectFallback !== false) members.push("DIRECT");
     return unique(members.filter((member) => member && member !== "REJECT"));
   }
 
@@ -4036,6 +5936,13 @@
 
   function routeOutboundOrFallback(tag) {
     return targetExists(tag) ? tag : "DIRECT";
+  }
+
+  function secureProxyOutbound(tag) {
+    const preferred = String(tag || "").trim();
+    if (preferred && preferred !== "DIRECT") return preferred;
+    const finalOutbound = String(state.settings.finalOutbound || "").trim();
+    return finalOutbound && finalOutbound !== "DIRECT" ? finalOutbound : "PROXY";
   }
 
   function uniqueTag(tag, ignoreId = null) {
@@ -4089,6 +5996,52 @@
       .filter(Boolean);
   }
 
+  function parsePortList(value, fallback = []) {
+    const ports = splitList(value)
+      .map(Number)
+      .filter((port) => Number.isInteger(port) && port > 0 && port <= 65535);
+    return unique(ports.length ? ports : fallback);
+  }
+
+  function splitPortTokens(value) {
+    return String(value || "").split(/[\s,，;；]+/).map((item) => item.trim()).filter(Boolean);
+  }
+
+  function parsePortExpression(value) {
+    const ports = [];
+    const ranges = [];
+    const invalid = [];
+    for (const token of splitPortTokens(value)) {
+      if (/^\d+$/.test(token)) {
+        const port = Number(token);
+        if (port > 0 && port <= 65535) ports.push(port);
+        else invalid.push(token);
+        continue;
+      }
+      const match = token.match(/^(\d+)\s*[-:]\s*(\d+)$/);
+      if (!match) {
+        invalid.push(token);
+        continue;
+      }
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      if (start < 1 || end > 65535 || start >= end) {
+        invalid.push(token);
+        continue;
+      }
+      ranges.push(`${start}:${end}`);
+    }
+    return { ports: unique(ports).sort((a, b) => a - b), ranges: unique(ranges), invalid };
+  }
+
+  function portExpressionContains(parsed, port) {
+    if (parsed.ports.includes(port)) return true;
+    return parsed.ranges.some((range) => {
+      const [start, end] = range.split(":").map(Number);
+      return port >= start && port <= end;
+    });
+  }
+
   function parseInlineRules(value) {
     if (!value || !value.trim()) return [];
     try {
@@ -4124,10 +6077,17 @@
     return "tcp";
   }
 
+  // sing-box 里 trojan/hysteria2/tuic/anytls 强制要求 TLS，缺少 tls 会在启动时报
+  // initialize outbound[n]: TLS required，因此统一用 tlsRequiredProtocols 判定。
+
+  function protocolRequiresTls(type) {
+    return tlsRequiredProtocols.has(String(type || "").trim().toLowerCase());
+  }
+
   function isTlsEnabled(params, type) {
     const security = (params.get("security") || params.get("tls") || "").toLowerCase();
     if (["tls", "reality"].includes(security)) return true;
-    if (["trojan", "hysteria2"].includes(type)) return true;
+    if (["trojan", "hysteria2", "anytls"].includes(type)) return true;
     return false;
   }
 
@@ -4192,6 +6152,7 @@
       subscriptions: Array.isArray(next.subscriptions) ? next.subscriptions : [],
       savedConfigs: Array.isArray(next.savedConfigs) ? next.savedConfigs.map(normalizeSavedConfig).filter(Boolean) : [],
       savedTemplates: Array.isArray(next.savedTemplates) ? next.savedTemplates.map(normalizeSavedTemplate).filter(Boolean) : [],
+      savedDnsPresets: Array.isArray(next.savedDnsPresets) ? next.savedDnsPresets.map((item) => normalizeDnsPreset(item)).filter(Boolean) : [],
       rulesetHub: normalizeRulesetHub(next.rulesetHub),
       groups: Array.isArray(next.groups) ? next.groups.map(normalizeGroup) : defaults.groups,
       ruleSets: Array.isArray(next.ruleSets) ? next.ruleSets.map(normalizeRuleSet) : defaults.ruleSets,
@@ -4206,6 +6167,9 @@
     if (![ALL_NODES_FOLDER, UNCATEGORIZED_FOLDER, ...folderIds].includes(merged.ui.nodeFolderFilter)) {
       merged.ui.nodeFolderFilter = ALL_NODES_FOLDER;
     }
+    if (!["all", "builtin", "custom"].includes(merged.ui.dnsPresetSource)) {
+      merged.ui.dnsPresetSource = "all";
+    }
 
     const nodeIds = new Set(merged.nodes.map((node) => node.id));
     merged.ui.selectedNodeIds = unique(Array.isArray(merged.ui.selectedNodeIds) ? merged.ui.selectedNodeIds : []).filter((id) => nodeIds.has(id));
@@ -4213,17 +6177,32 @@
     delete merged.settings.sniffOverrideDestination;
     delete merged.settings.includeDnsOutbound;
 
-    if (!next.settings || !Object.prototype.hasOwnProperty.call(next.settings, "ruleSetMode")) {
-      merged.settings.ruleSetMode = merged.settings.enableRemoteRuleSets ? "remote" : "offline";
-    }
-    if (!["offline", "local", "remote"].includes(merged.settings.ruleSetMode)) {
-      merged.settings.ruleSetMode = "offline";
-    }
-    merged.settings.enableRemoteRuleSets = merged.settings.ruleSetMode === "remote";
+    delete merged.settings.ruleSetMode;
+    delete merged.settings.enableRemoteRuleSets;
+    delete merged.settings.localRuleSetBasePath;
+    delete merged.settings.ruleSetDownloadDetour;
 
     if (!["services", "legacy"].includes(merged.settings.apiMode)) {
       merged.settings.apiMode = "services";
     }
+
+    if (!next.settings || !Object.prototype.hasOwnProperty.call(next.settings, "stunMode")) {
+      merged.settings.stunMode = merged.settings.blockWebRtc === false ? "allow" : "reject";
+    }
+    if (!["reject", "proxy", "allow"].includes(merged.settings.stunMode)) {
+      merged.settings.stunMode = "reject";
+    }
+    merged.settings.blockWebRtc = merged.settings.stunMode === "reject";
+    if (!["both", "protocol", "port"].includes(merged.settings.dnsHijackMode)) merged.settings.dnsHijackMode = "both";
+    if (!["direct", "outbound", "follow"].includes(merged.settings.ntpRouteMode)) merged.settings.ntpRouteMode = "direct";
+    if (!["after_user", "global"].includes(merged.settings.firewallScope)) merged.settings.firewallScope = "after_user";
+
+    merged.settings.dnsFinal = dnsAvailableTagOrFallback(merged.settings.dnsFinal || defaults.settings.dnsFinal, defaults.settings.dnsFinal, merged.settings);
+    if (merged.settings.defaultDomainResolver) {
+      merged.settings.defaultDomainResolver = dnsAvailableTagOrFallback(merged.settings.defaultDomainResolver, defaults.settings.defaultDomainResolver, merged.settings);
+    }
+    merged.settings.dnsRemoteDomainResolver = dnsDomainResolverOrFallback(merged.settings.dnsRemoteDomainResolver, Boolean(merged.settings.enableDnsHosts && Object.keys(parseDnsHosts(merged.settings.dnsHosts)).length));
+    merged.settings.dnsBackupDomainResolver = dnsDomainResolverOrFallback(merged.settings.dnsBackupDomainResolver, Boolean(merged.settings.enableDnsHosts && Object.keys(parseDnsHosts(merged.settings.dnsHosts)).length));
 
     return merged;
   }
@@ -4264,6 +6243,10 @@
       detour: String(node.detour || node.dialerProxy || node.dialer_proxy || "").trim(),
     };
     normalized.utlsFingerprint = normalizeUtlsFingerprint(normalized.utlsFingerprint);
+    if (protocolRequiresTls(normalized.type)) {
+      normalized.tlsEnabled = true;
+      normalized.serverName = String(normalized.serverName || "").trim();
+    }
     return normalized;
   }
 
@@ -4303,6 +6286,42 @@
     };
   }
 
+  function normalizeDnsPreset(item, options = {}) {
+    if (!item || typeof item !== "object" || !item.settings || typeof item.settings !== "object" || Array.isArray(item.settings)) return null;
+    const settings = {};
+    for (const key of DNS_PRESET_SETTING_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(item.settings, key)) settings[key] = clone(item.settings[key]);
+    }
+    if (!Object.keys(settings).length) return null;
+
+    const ruleSets = Array.isArray(item.ruleSets)
+      ? item.ruleSets
+          .filter((ruleSet) => ruleSet && typeof ruleSet === "object" && String(ruleSet.tag || "").trim())
+          .map((ruleSet) => ({
+            tag: String(ruleSet.tag).trim(),
+            type: ["remote", "local", "inline"].includes(ruleSet.type) ? ruleSet.type : "remote",
+            format: ruleSet.format === "source" ? "source" : "binary",
+            url: String(ruleSet.url || ""),
+            path: String(ruleSet.path || ""),
+            downloadDetour: String(ruleSet.downloadDetour || ruleSet.download_detour || "DIRECT"),
+            updateInterval: String(ruleSet.updateInterval || ruleSet.update_interval || "1d"),
+            inlineRules: String(ruleSet.inlineRules || ""),
+            enabled: ruleSet.enabled !== false,
+          }))
+      : [];
+
+    return {
+      id: options.forceNewId ? uid("dns-preset") : String(item.id || uid("dns-preset")),
+      name: String(item.name || "自定义 DNS 预设").trim().slice(0, 80) || "自定义 DNS 预设",
+      description: String(item.description || "").trim().slice(0, 500),
+      source: "custom",
+      createdAt: item.createdAt || new Date().toISOString(),
+      updatedAt: item.updatedAt || item.createdAt || new Date().toISOString(),
+      settings,
+      ruleSets,
+    };
+  }
+
   function normalizeRulesetHub(hub) {
     const source = hub && typeof hub === "object" ? hub : DEFAULT_RULESET_HUB;
     const sourceList = Array.isArray(source.list) ? source.list : [];
@@ -4335,6 +6354,7 @@
       interval: "10m",
       tolerance: 50,
       interruptExistConnections: true,
+      allowDirectFallback: true,
       enabled: true,
       ...group,
       members: Array.isArray(group.members) ? group.members : [],
@@ -4407,6 +6427,9 @@
     if (id === "subscriptions") return state.subscriptions.length;
     if (id === "groups") return state.groups.length;
     if (id === "rules") return state.rules.length + state.ruleSets.length;
+    if (id === "dns") return state.settings.enableDns ? "ON" : "OFF";
+    if (id === "wiki") return "DNS";
+    if (id === "labs") return "β";
     if (id === "settings") return state.settings.enableTun ? "TUN" : "mixed";
     return "JSON";
   }
@@ -4550,7 +6573,7 @@
   function describeInbounds() {
     const parts = [];
     if (state.settings.enableMixed) parts.push(`mixed :${state.settings.mixedPort}`);
-    if (state.settings.enableTun) parts.push(`TUN ${state.settings.tunStack}`);
+    if (state.settings.enableTun) parts.push(`TUN ${targetsSingBox115() ? "sing-tun" : state.settings.tunStack}`);
     return parts.length ? parts.join(" + ") : "未启用";
   }
 
@@ -4660,10 +6683,35 @@
   if (window.__SINGBOX_WEBCONFIG_TEST__) {
     window.__SINGBOX_WEBCONFIG_TEST_API__ = {
       importText,
+      fetchSubscriptionFromInputs,
+      fetchSubscriptionById,
       buildConfig,
       parseMihomoYaml,
+      applyDnsPreset,
+      updateRulesetHub,
+      importRulesetHubPayload,
+      saveCurrentDnsPreset,
+      portableDnsPreset,
+      importDnsPresetPayload,
+      filteredDnsPresets,
+      renderDns,
+      renderRules,
+      renderLabs,
+      buildDnsGraph,
+      validateConfig,
+      replaceRuleSets(items) {
+        state.ruleSets = Array.isArray(items) ? items.map(normalizeRuleSet) : [];
+        refreshPreview();
+      },
+      getState() {
+        return clone(state);
+      },
       updateSettings(values) {
         state.settings = { ...state.settings, ...values };
+        refreshPreview();
+      },
+      updateMeta(values) {
+        state.meta = { ...state.meta, ...values };
         refreshPreview();
       },
     };

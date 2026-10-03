@@ -4,15 +4,20 @@
 
 ## 功能
 
-- 导入和自定义节点：支持手动添加，也支持粘贴/文件导入 `ss://`、`vmess://`、`vless://`、`trojan://`、`hysteria2://`、`tuic://`、`socks://`、`http://` 等常见分享链接。
-- mihomo/Clash 订阅转换：支持从 YAML `proxies:` 列表提取 ss、vmess、vless、trojan、hysteria2、tuic、socks5、http 节点并写入 sing-box 节点。
+- 导入和自定义节点：支持手动添加，也支持粘贴/文件导入 `ss://`、`vmess://`、`vless://`、`trojan://`、`hysteria2://`、`tuic://`、`anytls://`、`socks://`、`http://` 等常见分享链接。
+- mihomo/Clash 订阅转换：支持从 YAML `proxies:` 列表提取 ss、vmess、vless、trojan、hysteria2、tuic、anytls、socks5、http 节点并写入 sing-box 节点。
 - 链式代理：节点可选择上游出站，生成 sing-box 1.14 outbound `detour`，mihomo 的 `dialer-proxy` 会自动转换。
-- 订阅链接管理：保存订阅 URL，可尝试浏览器直接抓取；如果返回 base64、分享链接或 mihomo YAML，会自动转换；如果遇到跨域限制，可以复制订阅内容后粘贴导入。
-- 可视化规则集：支持 remote/local/inline `rule_set`，并提供离线安全、本地规则集、远程规则集三种输出模式。
+- 订阅链接管理：保存订阅 URL，可尝试浏览器直接抓取；如果返回 base64、分享链接或 mihomo YAML，会自动转换并存入该订阅同名的节点文件夹。再次抓取会覆盖对应文件夹的全部节点，抓取失败或未识别到节点时保留原内容。输入 URL 直接抓取也会自动保存订阅，同名的不同订阅各自使用独立文件夹。如果遇到跨域限制，可以复制订阅内容后粘贴导入。
+- 可视化规则集：支持 remote/local/inline `rule_set`，规则页选择的类型会作为最终配置的唯一类型，不再被其他页面转换。
 - 可视化路由规则：支持规则集、域名后缀、关键词、正则、IP CIDR、私有 IP、IP 版本、端口、协议、进程、Clash 模式、route-options、resolve 和原始 JSON 条件。
 - 自定义分流组：支持 `selector` 和 `urltest`，可包含全部节点或手动选择成员。
+- 独立 DNS 架构页：可配置 `hosts_fix`、`local-dns`、`fakeip`、`ggdns`、`backup-dns`、DNS 规则模板、`evaluate`/`match_response` 和入口联动。
+- DNS 预设库：内置“严格防泄漏”和“游戏兼容”，支持保存当前 DNS、自定义预设搜索筛选、单个/批量 JSON 导出与导入。
+- DNS Wiki：内置 sing-box 1.14 DNS 顶层字段、server 类型、rule/action、规则集联动、Fake-IP、缓存、启动流程和常见错误说明。
+- 实验室（实验性）：「实验室」页根据当前生成的 config.json 绘制 DNS 代理架构图，展示入口 hijack-dns、DNS 规则顺序、DNS 服务器、`domain_resolver` 自举、detour 出站与 Fake-IP 连接路由，点击节点可高亮上下游路径。
 - 配置预览与导出：右侧实时预览 JSON，可复制或下载 `config.json`。
-- 高级开关：mixed、TUN、Fake-IP、DNS 分流、DNS hijack、QUIC/STUN 拦截、services.api、cache file、NTP。
+- NTP 与端口安全：支持 NTP 顶层 detour/解析器、NTP 协议与 UDP/123 路由，以及可分类控制的高危端口防火墙。
+- 高级开关：mixed、TUN、services.api、cache file、NTP。
 - 本地状态：自动保存到浏览器 localStorage，也可以导入/导出工坊状态 JSON。
 
 ## 使用
@@ -21,7 +26,9 @@
 2. 进入「节点」页，手动新增节点，或粘贴订阅内容、分享链接、mihomo YAML 导入。
 3. 进入「分流组」页，确认 `AUTO`、`PROXY`、`AI`、`MEDIA` 等分组成员。
 4. 进入「规则」页，调整规则集和路由规则顺序。
-5. 在右侧预览确认无告警后，点击「下载 config.json」。
+5. 进入「DNS」页，可浏览、搜索或应用预设；调整完成后可保存当前 DNS，并通过 JSON 文件导入导出或迁移预设。
+6. 对字段用途或报错不确定时，进入「Wiki」页查看对应章节。
+7. 在右侧预览确认无告警后，点击「下载 config.json」。
 
 ## 验证
 
@@ -32,17 +39,27 @@ node smoke-test.mjs
 
 ## 生成策略
 
-默认配置面向 sing-box 1.14+ 的 JSON 结构：
+默认配置面向 sing-box 1.14+ 的 JSON 结构，并可切换到 1.15.x 目标：
 
 - 入站只保留监听/TUN 参数，流量嗅探迁移为 `route.rules[].action = "sniff"`。
 - 路由规则使用 `action: "route"` 与 `outbound`，拒绝和 DNS 劫持使用 `action: "reject"` / `action: "hijack-dns"`，不再生成 legacy `block`/`dns` 特殊出站。
 - 分流组使用 sing-box outbound 的 `selector` 与 `urltest`。
 - 节点链式代理使用 outbound Dial Fields 的 `detour`，只在上游不是 `DIRECT` 且不是自身时输出。
-- 默认使用离线安全规则集模式，生成配置不会在启动时强制访问 SagerNet/CDN 规则集；本地规则集模式会把默认 remote 规则集转换为 `type: "local"` 与 `.srs` 路径，远程规则集模式才输出 1.14 的 `http_client`。
-- 远程规则集模式使用 SRS binary 格式、jsDelivr CDN URL 与 1.14 的 `http_client`，不再生成已弃用的 `download_detour`。
-- DNS 使用 1.12 新 server 格式，普通 DNS 会从 `https://`、`tls://`、纯 IP 等输入转换为 `type/server/path`，Fake-IP 写入 `dns.servers[].type = "fakeip"`；支持 hosts 自举、DNS 超时、缓存容量、乐观缓存、查询类型拒绝和 Fake-IP TTL。
+- 已启用的 remote 规则集输出 URL 与 1.14 `http_client`，local 规则集输出用户填写的 path，inline 规则集输出内联 rules；三者不会相互转换。
+- 每个 remote 规则集可在规则页单独选择 `DIRECT`、节点或分流组作为下载出站；相同出站自动复用同一个 `http_client`，local/inline 不创建下载 client。
+- DNS 页的规则集条件从规则页已有条目中多选，选择器会显示 tag、remote/local/inline 类型和启用状态，不再依赖手动输入标签。
+- DNS 使用独立架构页生成 1.14 兼容结构：默认包含 `hosts_fix`、`local-dns`、`fakeip`、`ggdns`、`backup-dns`，远程 DoH 使用 `domain_resolver` 自举；DNS 规则使用 `action: "route"`、`action: "evaluate"`、`action: "reject"` 和 `match_response`，不再依赖旧式 `server` 字段语义。
+- 严格预设以 Fake-IP 为默认地址解析并拒绝 STUN/DTLS；游戏预设关闭 Fake-IP、使用代理 DoH 返回真实 IP，并把 STUN/DTLS 强制送往不含 DIRECT 的 `DNS-PROXY`。
+- 严格和游戏预设会自动添加所需 remote 规则集，并通过 `DNS-PROXY` 下载；用户在规则页改成 local 或 inline 后，生成配置会严格遵循新类型。
+- DNS 页可配置 DoT/mDNS 端口、已知 DoH/HTTPDNS 规则集、STUN 常用端口及规则集下载 HTTP client 的 detour。
+- 自定义 DNS 预设只保存 DNS/TUN 联动字段和被引用的规则集描述，不包含节点、订阅、密码或普通路由规则；应用预设不会覆盖这些数据。
 - 路由可生成 QUIC/STUN/DNS 特殊端口拦截、私有 IP 直连、Fake-IP 网段代理、`route-options` 和 `resolve` 动作。
+- DNS hijack 默认使用逻辑 OR 同时覆盖目标端口 53 与嗅探到的 DNS 协议，并紧跟 sniff，减少传统 DNS 绕过。
+- NTP 默认以逻辑 OR 匹配 `protocol: ntp` 与 UDP/123 并直连；顶层 `ntp` 可单独选择连接 detour 和域名解析器。
+- 高危端口防火墙默认只拒绝 BT/PT `6881-6889`、常见木马/后门端口和 VPN 隧道端口，各分类可独立关闭；默认不包含 TCP/UDP 80/443、DNS、NTP、QUIC、STUN/TURN、语音或游戏端口。
+- 防火墙默认位于用户规则之后、最终路由之前，也可切换为用户规则之前的全局优先拦截；自定义 TCP/UDP 列表支持单端口及 `start-end`/`start:end` 范围，并检查 DNS、NTP、QUIC、STUN 和网页端口冲突。
 - TUN 支持 `udp_timeout`、`endpoint_independent_nat`、自定义地址、MTU 和 stack。
+- 概览页「目标版本」选择 `1.15.x`（alpha）时按 1.15 迁移说明生成：TUN 不再输出已弃用的 `stack`（1.17 移除），改用 sing-tun 自有网络栈，可选输出 Linux `multi_queue`；cache file 可输出 `buffer_size` 与 `flush_interval`；Android/iOS 导出同样不写 `stack`。其他目标版本保持 1.14 结构。
 - API 默认使用 sing-box 1.14 的 `services.api`，也可切换到旧 `experimental.clash_api`。
 - 路由默认输出 `route.default_domain_resolver`，DNS 服务器自身域名会输出 `domain_resolver`，避免 1.14 中 DNS rule `outbound` 和 outbound `domain_strategy` 迁移带来的兼容问题。
 - cache file 默认使用 `store_dns` 与 `store_fakeip`，不再生成 `dns.independent_cache` 或 `experimental.cache_file.store_rdrc`。
@@ -55,7 +72,7 @@ node smoke-test.mjs
 - `huixiao666/pk-box` 配置实践
 - GUI-for-Cores Plugin Hub 的快速配置向导插件
 
-本仓库当前没有后端代理，订阅抓取会受浏览器 CORS 限制；这不是配置生成器错误，粘贴订阅返回内容即可绕过。
+本仓库当前没有后端代理，订阅抓取和规则集中心远程更新会受浏览器 CORS 限制；规则集中心会保留内置索引，也可以通过“导入 JSON”导入 `sing-full.json`。
 
 ## mihomo 转换范围
 
@@ -66,5 +83,6 @@ node smoke-test.mjs
 - `network/ws-opts/grpc-opts/http-opts` → sing-box transport
 - `skip-cert-verify` → `tls.insecure`
 - `reality-opts` → `tls.reality`
+- anytls（以及 trojan/hysteria2/tuic）在 sing-box 中强制要求 TLS：即使 mihomo 条目没有写 `tls: true`，导入和生成也会补上 `tls`，anytls 的 `password` 与 `sni` 分别写入 outbound 的 `password` 与 `tls.server_name`，`anytls://` 分享链接的 userinfo 也按密码解析。
 
 完整 mihomo 规则、策略组和 provider 当前不会自动转换；规则和分流组仍建议在 WebUI 里可视化编辑。

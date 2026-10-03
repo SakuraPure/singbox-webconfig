@@ -36,35 +36,39 @@
       </aside>
 
       <main class="workspace">
-        <header class="topbar">
-          <div>
-            <p class="eyebrow" id="sectionEyebrow">配置总览</p>
-            <h2 id="sectionTitle">工作台</h2>
-          </div>
-          <div class="topbar-actions">
-            <button class="icon-button" id="importStateButton" title="导入工坊状态" aria-label="导入工坊状态">
-              <span aria-hidden="true">↥</span>
-            </button>
-            <button class="icon-button" id="exportStateButton" title="导出工坊状态" aria-label="导出工坊状态">
-              <span aria-hidden="true">↧</span>
-            </button>
-            <button class="icon-button" id="resetButton" title="恢复默认模板" aria-label="恢复默认模板">
-              <span aria-hidden="true">↺</span>
-            </button>
-            <button class="primary-button" id="downloadButton">下载 config.json</button>
-          </div>
-        </header>
+        <div class="workspace-header">
+          <header class="topbar">
+            <div>
+              <p class="eyebrow" id="sectionEyebrow">配置总览</p>
+              <h2 id="sectionTitle">工作台</h2>
+            </div>
+            <div class="topbar-actions">
+              <button class="icon-button" id="importStateButton" title="导入工坊状态" aria-label="导入工坊状态">
+                <span aria-hidden="true">↥</span>
+              </button>
+              <button class="icon-button" id="exportStateButton" title="导出工坊状态" aria-label="导出工坊状态">
+                <span aria-hidden="true">↧</span>
+              </button>
+              <button class="icon-button" id="resetButton" title="恢复默认模板" aria-label="恢复默认模板">
+                <span aria-hidden="true">↺</span>
+              </button>
+              <button class="primary-button" id="downloadButton">下载 config.json</button>
+              <button class="ghost-button" id="downloadAndroidButton" title="生成适配 sing-box for Android 的配置">下载 Android 配置</button>
+              <button class="ghost-button" id="downloadIosButton" title="生成适配 sing-box for iOS 的配置">下载 iOS 配置</button>
+            </div>
+          </header>
 
-        <section class="notice-band">
-          <div>
-            <strong>生成目标</strong>
-            <span id="profileSummary"></span>
-          </div>
-          <div class="notice-actions">
-            <button class="ghost-button" id="copyButton">复制配置</button>
-            <button class="ghost-button" id="formatButton">重新格式化</button>
-          </div>
-        </section>
+          <section class="notice-band">
+            <div>
+              <strong>生成目标</strong>
+              <span id="profileSummary"></span>
+            </div>
+            <div class="notice-actions">
+              <button class="ghost-button" id="copyButton">复制配置</button>
+              <button class="ghost-button" id="formatButton">重新格式化</button>
+            </div>
+          </section>
+        </div>
 
         <div class="content-grid">
           <section class="panel editor-panel">
@@ -73,6 +77,9 @@
             <div class="tab-panel" data-panel="subscriptions"></div>
             <div class="tab-panel" data-panel="groups"></div>
             <div class="tab-panel" data-panel="rules"></div>
+            <div class="tab-panel" data-panel="dns"></div>
+            <div class="tab-panel" data-panel="wiki"></div>
+            <div class="tab-panel" data-panel="labs"></div>
             <div class="tab-panel" data-panel="settings"></div>
           </section>
 
@@ -165,8 +172,11 @@
 
     <input id="fileInput" type="file" accept=".txt,.json,.yaml,.yml" hidden />
     <input id="stateInput" type="file" accept=".json" hidden />
+    <input id="dnsPresetInput" type="file" accept=".json,application/json" hidden />
+    <input id="rulesetHubInput" type="file" accept=".json,application/json" hidden />
 
     <script src="./ruleset-hub-data.js" defer></script>
+    <script src="./dns-wiki.js" defer></script>
     <script src="./app.js" defer></script>
   </body>
 </html>
