@@ -246,6 +246,21 @@
     },
   };
 
+  const nodeDomainStrategyOptions = [
+    ["", "跟随全局"],
+    ["prefer_ipv4", "优先 IPv4"],
+    ["prefer_ipv6", "优先 IPv6"],
+    ["ipv4_only", "仅 IPv4"],
+    ["ipv6_only", "仅 IPv6"],
+  ];
+  const validNodeDomainStrategies = new Set(nodeDomainStrategyOptions.map(([value]) => value).filter(Boolean));
+  const mihomoIpVersionStrategies = {
+    ipv4: "ipv4_only",
+    ipv6: "ipv6_only",
+    "ipv4-prefer": "prefer_ipv4",
+    "ipv6-prefer": "prefer_ipv6",
+  };
+
   const utlsFingerprintOptions = [
     ["", "关闭"],
     ["chrome", "chrome"],
@@ -2972,6 +2987,17 @@
     return String(value || "").replace(/^\[/, "").replace(/\]$/, "");
   }
 
+  // Node tags an outbound may end up dialing: group members recursively plus chain upstreams.
+  function nodesReachableFrom(tag, seen = new Set()) {
+    if (!tag || seen.has(tag)) return seen;
+    seen.add(tag);
+    const node = state.nodes.find((item) => item.tag === tag);
+    if (node) return node.detour ? nodesReachableFrom(node.detour, seen) : seen;
+    const group = state.groups.find((item) => item.enabled && item.tag === tag);
+    if (group) resolveGroupMembers(group).forEach((member) => nodesReachableFrom(member, seen));
+    return seen;
+  }
+
   function serverNeedsDomainResolver(server) {
     const value = String(server || "");
     if (!value || value === "localhost") return false;
@@ -3068,6 +3094,9 @@
 
     if (node.detour && node.detour !== "DIRECT" && node.detour !== node.tag) {
       base.detour = node.detour;
+    } else {
+      const domainResolver = buildNodeDomainResolver(node);
+      if (domainResolver) base.domain_resolver = domainResolver;
     }
 
     const tls = buildTls(node);
@@ -3090,9 +3119,35 @@
     return base;
   }
 
+  // 1.12+ replaced outbound domain_strategy with domain_resolver.strategy; it is
+  // a dial lookup option, not the DNS rule action strategy deprecated in 1.14.
+  // sing-box ignores dial fields once detour is set, so callers skip chained nodes.
+  function buildNodeDomainResolver(node) {
+    const strategy = normalizeNodeDomainStrategy(node.domainStrategy);
+    if (!state.settings.enableDns || (!strategy && !node.domainResolver)) return null;
+    const server = nodeDomainResolverServer(node);
+    return strategy ? { server, strategy } : server;
+  }
+
+  function nodeDomainResolverServer(node) {
+    const globalResolver = dnsAvailableTagOrFallback(state.settings.defaultDomainResolver, "local-dns", state.settings);
+    // A Fake-IP answer would make the node dial a fake address.
+    const fallback = globalResolver === "fakeip" ? "local-dns" : globalResolver;
+    return node.domainResolver && nodeDomainResolverTags().includes(node.domainResolver) ? node.domainResolver : fallback;
+  }
+
+  function nodeDomainResolverTags() {
+    return [...dnsAvailableTagsFromSettings()].filter((tag) => tag !== "fakeip");
+  }
+
+  function normalizeNodeDomainStrategy(value) {
+    const strategy = String(value || "").trim().toLowerCase();
+    return validNodeDomainStrategies.has(strategy) ? strategy : "";
+  }
+
   function buildTls(node) {
     // trojan/hysteria2/tuic/anytls 没有 TLS 就无法在 sing-box 中初始化，按强制开启处理。
-    if (!node.tlsEnabled && !protocolRequiresTls(node.type)) return null;
+    if (!node.tlsEnabled && !node.realityEnabled && !protocolRequiresTls(node.type)) return null;
 
     const tls = {
       enabled: true,
@@ -3100,7 +3155,8 @@
       insecure: Boolean(node.tlsInsecure),
     };
 
-    const utlsFingerprint = normalizeUtlsFingerprint(node.utlsFingerprint);
+    // sing-box refuses to start a reality client without uTLS ("uTLS is required by reality client").
+    const utlsFingerprint = normalizeUtlsFingerprint(node.utlsFingerprint) || (node.realityEnabled ? "chrome" : "");
     if (utlsFingerprint) {
       tls.utls = {
         enabled: true,
@@ -3374,6 +3430,32 @@
       if (node.utlsFingerprint && !isValidUtlsFingerprint(node.utlsFingerprint)) {
         warnings.push(`节点 ${node.tag} 的 uTLS 指纹 ${node.utlsFingerprint} 不是 sing-box 支持的枚举，生成时会忽略。`);
       }
+      if (node.domainStrategy || node.domainResolver) {
+        if (!state.settings.enableDns) {
+          warnings.push(`节点 ${node.tag} 设置了 IP 策略/域名解析器，但 DNS 未启用，生成时会忽略。`);
+        } else if (node.detour && node.detour !== "DIRECT" && node.detour !== node.tag) {
+          warnings.push(`节点 ${node.tag} 使用了链式上游 ${node.detour}，sing-box 会忽略它的 IP 策略/域名解析器。`);
+        } else if (node.domainResolver && !nodeDomainResolverTags().includes(node.domainResolver)) {
+          warnings.push(`节点 ${node.tag} 的域名解析器 ${node.domainResolver} 当前不可用，已回落到 ${nodeDomainResolverServer(node)}。`);
+        }
+      }
+      if (node.realityEnabled && !String(node.realityPublicKey || "").trim()) {
+        warnings.push(`节点 ${node.tag} 启用了 Reality 但缺少 public_key，无法完成握手。`);
+      }
+      if (node.realityEnabled && !String(node.serverName || "").trim()) {
+        warnings.push(`节点 ${node.tag} 启用了 Reality 但未填写 SNI，将使用服务器地址作为 server_name，通常需要填写伪装站点域名。`);
+      }
+      if (node.type === "vless" && node.flow === "xtls-rprx-vision") {
+        if (node.transportType && node.transportType !== "tcp") {
+          warnings.push(`节点 ${node.tag} 的 xtls-rprx-vision 只支持 TCP 传输，当前为 ${node.transportType}。`);
+        }
+        if (node.multiplexEnabled) {
+          warnings.push(`节点 ${node.tag} 的 xtls-rprx-vision 不能与 multiplex 同时使用。`);
+        }
+      }
+      if (node.type === "vless" && node.flow && node.flow !== "xtls-rprx-vision") {
+        warnings.push(`节点 ${node.tag} 的 flow ${node.flow} 不被 sing-box 支持，仅支持 xtls-rprx-vision。`);
+      }
       if (node.type === "anytls" && !String(node.password || "").trim()) {
         warnings.push(`节点 ${node.tag}（anytls）缺少密码，sing-box 能启动但该节点无法连接。`);
       }
@@ -3475,8 +3557,16 @@
       if (portExpressionContains(customTcp, 80) || portExpressionContains(customTcp, 443)) warnings.push("自定义 TCP 防火墙包含 80/443，可能阻断普通网页访问。");
     }
 
-    if (state.settings.defaultDomainResolver === "ggdns" && state.nodes.some((node) => serverNeedsDomainResolver(node.server))) {
-      warnings.push("默认域名解析器为 ggdns，但存在域名形式的代理节点；请将节点 server 改为 IP 或提供静态自举，避免代理 DNS 启动循环。");
+    // Resolving a node domain through ggdns only loops when ggdns itself has to
+    // dial through that same node; nodes outside ggdns's detour resolve fine.
+    const ggdnsDetour = String(state.settings.dnsRemoteDetour || "").trim();
+    if (state.settings.enableDns && ggdnsDetour && ggdnsDetour !== "DIRECT") {
+      const ggdnsPath = nodesReachableFrom(ggdnsDetour);
+      const loopNodes = state.nodes.filter((node) => ggdnsPath.has(node.tag) && serverNeedsDomainResolver(node.server) &&
+        nodeDomainResolverServer(node) === "ggdns" && !(node.detour && node.detour !== "DIRECT" && node.detour !== node.tag));
+      if (loopNodes.length) {
+        warnings.push(`ggdns 经 ${ggdnsDetour} 连接，而其中的节点 ${loopNodes.slice(0, 3).map((node) => node.tag).join("、")}${loopNodes.length > 3 ? ` 等 ${loopNodes.length} 个` : ""} 的服务器是域名、又要靠 ggdns 解析，会形成启动循环；可把这些节点的 server 改为 IP，或让 ${ggdnsDetour} 只包含 IP 形式的节点。`);
+      }
     }
 
     warnings.push(...validateSingBox114Compatibility(config));
@@ -3592,6 +3682,12 @@
       ${textField("服务器", "dialog.server", node.server, "example.com", "nodeServer")}
       ${numberField("端口", "dialog.serverPort", node.serverPort, "nodePort")}
       ${selectField("链式上游", "dialog.detour", node.detour || "", chainOutboundOptions(currentNodeId), "nodeDetour")}
+      ${selectField("IP 策略", "dialog.domainStrategy", normalizeNodeDomainStrategy(node.domainStrategy), nodeDomainStrategyOptions, "nodeDomainStrategy", "解析节点服务器域名时的 IPv4/IPv6 偏好，写入 outbound domain_resolver.strategy；服务器填 IP 时无影响，设置链式上游后由上游连接而忽略。")}
+      ${selectField("域名解析器", "dialog.domainResolver", node.domainResolver || "", [
+        ["", "跟随 default_domain_resolver"],
+        ...nodeDomainResolverTags().map((tag) => [tag, tag]),
+        ...(node.domainResolver && !nodeDomainResolverTags().includes(node.domainResolver) ? [[node.domainResolver, `${node.domainResolver}（当前不可用）`]] : []),
+      ], "nodeDomainResolver", "解析节点服务器域名使用的 DNS server。只需单独设置 IP 策略时保持「跟随」即可，会沿用全局 default_domain_resolver，不改变现有 DNS 防泄露设计。")}
       ${nodeCredentialFields(node)}
       ${selectField("传输", "dialog.transportType", node.transportType || "tcp", [
         ["tcp", "TCP"],
@@ -3607,6 +3703,9 @@
       ${checkboxField("TLS insecure", "dialog.tlsInsecure", Boolean(node.tlsInsecure), "nodeTlsInsecure")}
       ${selectField("uTLS 指纹", "dialog.utlsFingerprint", normalizeUtlsFingerprint(node.utlsFingerprint), utlsFingerprintOptions, "nodeUtls")}
       ${textField("ALPN", "dialog.alpn", node.alpn || "", "h2,http/1.1", "nodeAlpn")}
+      ${checkboxField("启用 Reality", "dialog.realityEnabled", Boolean(node.realityEnabled), "nodeReality", "VLESS Reality：SNI 填伪装站点域名，需要服务端的 public key，uTLS 指纹为空时自动使用 chrome。")}
+      ${textField("Reality public_key", "dialog.realityPublicKey", node.realityPublicKey || "", "分享链接中的 pbk", "nodeRealityPublicKey")}
+      ${textField("Reality short_id", "dialog.realityShortId", node.realityShortId || "", "分享链接中的 sid，可留空", "nodeRealityShortId")}
       ${checkboxField("启用 multiplex", "dialog.multiplexEnabled", Boolean(node.multiplexEnabled), "nodeMux")}
       ${selectField("multiplex 协议", "dialog.multiplexProtocol", node.multiplexProtocol || "smux", [
         ["smux", "smux"],
@@ -3657,7 +3756,11 @@
     if (node.type === "vless") {
       return `
         ${textField("UUID", "dialog.uuid", node.uuid || "", "uuid", "nodeUuid")}
-        ${textField("flow", "dialog.flow", node.flow || "", "xtls-rprx-vision", "nodeFlow")}
+        ${selectField("flow", "dialog.flow", node.flow || "", [
+          ["", "无"],
+          ["xtls-rprx-vision", "xtls-rprx-vision"],
+          ...(node.flow && node.flow !== "xtls-rprx-vision" ? [[node.flow, node.flow]] : []),
+        ], "nodeFlow")}
         ${selectField("packet_encoding", "dialog.packetEncoding", node.packetEncoding || "xudp", [
           ["xudp", "xudp"],
           ["packetaddr", "packetaddr"],
@@ -3695,7 +3798,9 @@
 
     if (currentNodeId) {
       const index = state.nodes.findIndex((item) => item.id === currentNodeId);
+      const previousTag = state.nodes[index].tag;
       state.nodes[index] = node;
+      renameNodeReferences(previousTag, node.tag);
     } else {
       state.nodes.push(node);
     }
@@ -3713,6 +3818,8 @@
       server: valueOf("nodeServer"),
       serverPort: Number(valueOf("nodePort")) || 443,
       detour: valueOf("nodeDetour"),
+      domainStrategy: normalizeNodeDomainStrategy(valueOf("nodeDomainStrategy")),
+      domainResolver: valueOf("nodeDomainResolver"),
       method: valueOf("nodeMethod"),
       password: valueOf("nodePassword"),
       uuid: valueOf("nodeUuid"),
@@ -3731,6 +3838,9 @@
       tlsInsecure: checkedOf("nodeTlsInsecure"),
       utlsFingerprint: normalizeUtlsFingerprint(valueOf("nodeUtls")),
       alpn: valueOf("nodeAlpn"),
+      realityEnabled: checkedOf("nodeReality"),
+      realityPublicKey: valueOf("nodeRealityPublicKey"),
+      realityShortId: valueOf("nodeRealityShortId"),
       multiplexEnabled: checkedOf("nodeMux"),
       multiplexProtocol: valueOf("nodeMuxProtocol") || "smux",
       multiplexMaxConnections: Number(valueOf("nodeMuxMax")) || 4,
@@ -3747,6 +3857,8 @@
       server: "",
       serverPort: 443,
       detour: "",
+      domainStrategy: "",
+      domainResolver: "",
       uuid: "",
       password: "",
       method: "2022-blake3-aes-128-gcm",
@@ -3765,6 +3877,9 @@
       tlsInsecure: false,
       utlsFingerprint: "chrome",
       alpn: "",
+      realityEnabled: false,
+      realityPublicKey: "",
+      realityShortId: "",
       multiplexEnabled: false,
       multiplexProtocol: "smux",
       multiplexMaxConnections: 4,
@@ -4180,8 +4295,10 @@
       if (!state.nodeFolders.some((item) => item.id === folder.id)) state.nodeFolders.push(folder);
       subscription.folderId = folder.id;
     }
+    const previousTags = state.nodes.map((node) => node.tag);
     state.nodes = [...remainingNodes, ...importedNodes];
     state.ui.selectedNodeIds = getSelectedNodeIds();
+    pruneRemovedNodeReferences(previousTags);
 
     const existingRuleSetTags = new Set(state.ruleSets.map((item) => item.tag));
     for (const ruleSet of parsed.ruleSets || []) {
@@ -4504,6 +4621,7 @@
       server,
       serverPort: port,
       detour: valueToText(pick(proxy, ["dialer-proxy", "dialerProxy", "detour"])),
+      domainStrategy: mihomoIpVersionStrategies[valueToText(pick(proxy, ["ip-version", "ipVersion"])).toLowerCase()] || "",
       tlsEnabled,
       serverName: valueToText(pick(proxy, ["servername", "sni", "server-name"])) || valueToText(pick(realityOpts, ["server-name", "serverName"])),
       tlsInsecure: toBoolean(pick(proxy, ["skip-cert-verify", "skipCertVerify", "allow-insecure"])),
@@ -4529,7 +4647,7 @@
       node.alterId = Number(pick(proxy, ["alterId", "alter-id", "alter_id"])) || 0;
     } else if (type === "vless") {
       node.uuid = valueToText(pick(proxy, ["uuid"]));
-      node.flow = valueToText(pick(proxy, ["flow"]));
+      node.flow = normalizeVlessFlow(valueToText(pick(proxy, ["flow"])));
       node.packetEncoding = valueToText(pick(proxy, ["packet-encoding", "packetEncoding"])) || "xudp";
     } else if (type === "trojan" || type === "hysteria2" || type === "anytls") {
       node.password = valueToText(pick(proxy, ["password"]));
@@ -4711,9 +4829,13 @@
         tlsEnabled: isTlsEnabled(params, type),
         serverName: params.get("sni") || params.get("serverName") || params.get("peer") || "",
         tlsInsecure: ["1", "true"].includes((params.get("insecure") || params.get("allowInsecure") || "").toLowerCase()),
-        flow: params.get("flow") || "",
+        utlsFingerprint: normalizeUtlsFingerprint(params.get("fp") || params.get("fingerprint")) || "chrome",
+        flow: normalizeVlessFlow(params.get("flow")),
         packetEncoding: params.get("packetEncoding") || params.get("packet_encoding") || "xudp",
         alpn: params.get("alpn") || "",
+        realityEnabled: (params.get("security") || "").toLowerCase() === "reality",
+        realityPublicKey: params.get("pbk") || params.get("publicKey") || params.get("public_key") || "",
+        realityShortId: params.get("sid") || params.get("shortId") || params.get("short_id") || "",
         source,
       });
       return node;
@@ -4753,6 +4875,8 @@
       server: outbound.server || "",
       serverPort: outbound.server_port || outbound.serverPort || 443,
       detour: outbound.detour || "",
+      domainStrategy: normalizeNodeDomainStrategy(outbound.domain_resolver?.strategy || outbound.domain_strategy),
+      domainResolver: typeof outbound.domain_resolver === "string" ? outbound.domain_resolver : outbound.domain_resolver?.server || "",
       uuid: outbound.uuid || "",
       password: outbound.password || "",
       method: outbound.method || "2022-blake3-aes-128-gcm",
@@ -4769,8 +4893,11 @@
       tlsEnabled: Boolean(outbound.tls?.enabled || outbound.tls),
       serverName: outbound.tls?.server_name || "",
       tlsInsecure: Boolean(outbound.tls?.insecure),
-      utlsFingerprint: outbound.tls?.utls?.fingerprint || "",
+      utlsFingerprint: outbound.tls?.utls?.enabled === false ? "" : outbound.tls?.utls?.fingerprint || (outbound.tls?.utls?.enabled ? "chrome" : ""),
       alpn: arrayToText(outbound.tls?.alpn),
+      realityEnabled: Boolean(outbound.tls?.reality?.enabled),
+      realityPublicKey: outbound.tls?.reality?.public_key || "",
+      realityShortId: outbound.tls?.reality?.short_id || "",
       multiplexEnabled: Boolean(outbound.multiplex?.enabled),
       multiplexProtocol: outbound.multiplex?.protocol || "smux",
       multiplexMaxConnections: outbound.multiplex?.max_connections || 4,
@@ -5501,7 +5628,9 @@
 
   function dedupeNodeTags() {
     const seen = new Set();
+    const renames = [];
     for (const node of state.nodes) {
+      const previousTag = node.tag;
       let tag = sanitizeTag(node.tag || node.type);
       let next = tag;
       let counter = 2;
@@ -5510,6 +5639,10 @@
       }
       node.tag = next;
       seen.add(next);
+      if (previousTag !== next) renames.push([previousTag, next]);
+    }
+    for (const [previousTag, next] of renames) {
+      if (!seen.has(previousTag)) renameNodeReferences(previousTag, next);
     }
     render();
     showToast("节点标签已去重");
@@ -5602,10 +5735,12 @@
     if (!confirm(`删除选中的 ${ids.length} 个节点？`)) return;
 
     const selected = new Set(ids);
+    const removedTags = state.nodes.filter((node) => selected.has(node.id)).map((node) => node.tag);
     state.nodes = state.nodes.filter((node) => !selected.has(node.id));
     state.ui.selectedNodeIds = [];
+    const dropped = pruneRemovedNodeReferences(removedTags);
     render();
-    showToast("节点已删除");
+    nodeReferenceToast("节点已删除", dropped);
   }
 
   function setNodeSelected(id, selected) {
@@ -5619,6 +5754,46 @@
     render();
   }
 
+  // Group members, group defaults and chain upstreams store node tags, so any
+  // removal or rename must be mirrored there or the config references a
+  // missing outbound. Returns how many references were dropped.
+  function pruneRemovedNodeReferences(previousTags) {
+    const currentTags = new Set(state.nodes.map((node) => node.tag));
+    const groupTags = new Set(state.groups.map((group) => group.tag));
+    const removed = new Set([...previousTags].filter((tag) => tag && !currentTags.has(tag) && !groupTags.has(tag)));
+    if (!removed.size) return 0;
+
+    let dropped = 0;
+    for (const group of state.groups) {
+      const members = group.members.filter((member) => !removed.has(member));
+      dropped += group.members.length - members.length;
+      group.members = members;
+      if (removed.has(group.default)) group.default = "";
+    }
+    for (const node of state.nodes) {
+      if (removed.has(node.detour)) {
+        node.detour = "";
+        dropped += 1;
+      }
+    }
+    return dropped;
+  }
+
+  function renameNodeReferences(previousTag, nextTag) {
+    if (!previousTag || previousTag === nextTag) return;
+    for (const group of state.groups) {
+      group.members = unique(group.members.map((member) => member === previousTag ? nextTag : member));
+      if (group.default === previousTag) group.default = nextTag;
+    }
+    for (const node of state.nodes) {
+      if (node.detour === previousTag) node.detour = nextTag;
+    }
+  }
+
+  function nodeReferenceToast(message, dropped) {
+    showToast(dropped ? `${message}，已同步移除 ${dropped} 处分流组/链式引用` : message);
+  }
+
   function deleteById(collection, id) {
     const items = state[collection];
     const item = items.find((entry) => entry.id === id);
@@ -5628,6 +5803,10 @@
     state[collection] = items.filter((entry) => entry.id !== id);
     if (collection === "nodes") {
       state.ui.selectedNodeIds = getSelectedNodeIds().filter((nodeId) => nodeId !== id);
+      const dropped = pruneRemovedNodeReferences([item.tag]);
+      render();
+      nodeReferenceToast("节点已删除", dropped);
+      return;
     }
     render();
   }
@@ -6080,6 +6259,13 @@
   // sing-box 里 trojan/hysteria2/tuic/anytls 强制要求 TLS，缺少 tls 会在启动时报
   // initialize outbound[n]: TLS required，因此统一用 tlsRequiredProtocols 判定。
 
+  // Xray's xtls-rprx-vision-udp443 variant only changes server-side UDP/443
+  // handling; sing-box accepts just xtls-rprx-vision.
+  function normalizeVlessFlow(value) {
+    const flow = String(value || "").trim();
+    return flow.startsWith("xtls-rprx-vision") ? "xtls-rprx-vision" : flow;
+  }
+
   function protocolRequiresTls(type) {
     return tlsRequiredProtocols.has(String(type || "").trim().toLowerCase());
   }
@@ -6215,6 +6401,8 @@
       server: "",
       serverPort: 443,
       detour: "",
+      domainStrategy: "",
+      domainResolver: "",
       uuid: "",
       password: "",
       method: "2022-blake3-aes-128-gcm",
@@ -6233,6 +6421,9 @@
       tlsInsecure: false,
       utlsFingerprint: "chrome",
       alpn: "",
+      realityEnabled: false,
+      realityPublicKey: "",
+      realityShortId: "",
       multiplexEnabled: false,
       multiplexProtocol: "smux",
       multiplexMaxConnections: 4,
@@ -6243,6 +6434,8 @@
       detour: String(node.detour || node.dialerProxy || node.dialer_proxy || "").trim(),
     };
     normalized.utlsFingerprint = normalizeUtlsFingerprint(normalized.utlsFingerprint);
+    normalized.domainStrategy = normalizeNodeDomainStrategy(normalized.domainStrategy);
+    normalized.domainResolver = String(normalized.domainResolver || "").trim();
     if (protocolRequiresTls(normalized.type)) {
       normalized.tlsEnabled = true;
       normalized.serverName = String(normalized.serverName || "").trim();
@@ -6698,6 +6891,17 @@
       renderRules,
       renderLabs,
       buildDnsGraph,
+      deleteNode(id) {
+        deleteById("nodes", id);
+      },
+      deleteSelectedNodes(ids) {
+        state.ui.selectedNodeIds = ids;
+        deleteSelectedNodes();
+      },
+      replaceGroups(items) {
+        state.groups = items.map(normalizeGroup);
+        refreshPreview();
+      },
       validateConfig,
       replaceRuleSets(items) {
         state.ruleSets = Array.isArray(items) ? items.map(normalizeRuleSet) : [];

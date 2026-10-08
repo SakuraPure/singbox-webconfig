@@ -808,6 +808,143 @@ if (reloadedState.nodeFolders.length !== subscriptionState.nodeFolders.length + 
   throw new Error("Expected persisted subscription folder association to survive reload and isolate refreshes");
 }
 
+reloadedApi.importText([
+  "vless://44444444-4444-4444-4444-444444444444@reality.example.com:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=firefox&pbk=Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw&sid=6ba85179e30d4fc2&spx=%2F&type=tcp#Reality Link",
+  "vless://66666666-6666-6666-6666-666666666666@udp443.example.com:443?flow=xtls-rprx-vision-udp443&security=reality&sni=www.apple.com&pbk=Key443#Reality UDP443",
+].join("\n"), "reality-links.txt");
+reloadedApi.importText(`proxies:
+  - name: Reality YAML NoFp
+    type: vless
+    server: yaml-reality.example.com
+    port: 443
+    uuid: 55555555-5555-5555-5555-555555555555
+    network: tcp
+    tls: true
+    flow: xtls-rprx-vision
+    servername: www.apple.com
+    reality-opts:
+      public-key: YamlPublicKey
+      short-id: 0123abcd
+`, "reality.yaml");
+const realityOutbounds = new Map(reloadedApi.buildConfig().outbounds.map((item) => [item.tag, item]));
+const realityLink = realityOutbounds.get("Reality-Link");
+if (realityLink?.flow !== "xtls-rprx-vision" ||
+    realityLink.tls?.server_name !== "www.microsoft.com" ||
+    realityLink.tls?.utls?.fingerprint !== "firefox" ||
+    realityLink.tls?.reality?.enabled !== true ||
+    realityLink.tls.reality.public_key !== "Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw" ||
+    realityLink.tls.reality.short_id !== "6ba85179e30d4fc2") {
+  throw new Error(`Expected vless:// Reality link to keep pbk/sid/fp/flow: ${JSON.stringify(realityLink)}`);
+}
+if (realityOutbounds.get("Reality-UDP443")?.flow !== "xtls-rprx-vision") {
+  throw new Error("Expected xtls-rprx-vision-udp443 to normalize to sing-box xtls-rprx-vision");
+}
+const realityYaml = realityOutbounds.get("Reality-YAML-NoFp");
+if (realityYaml?.tls?.utls?.enabled !== true || realityYaml.tls.utls.fingerprint !== "chrome" || realityYaml.tls.reality?.short_id !== "0123abcd") {
+  throw new Error("Expected mihomo Reality node without client-fingerprint to fall back to chrome uTLS and keep short-id");
+}
+reloadedApi.importText(JSON.stringify({ outbounds: [{ ...realityLink, tag: "Reality JSON" }] }), "reality.json");
+const realityJson = reloadedApi.buildConfig().outbounds.find((item) => item.tag === "Reality-JSON");
+if (JSON.stringify(realityJson?.tls) !== JSON.stringify(realityLink.tls)) {
+  throw new Error("Expected sing-box JSON import to round-trip Reality TLS settings");
+}
+const realityNode = reloadedApi.getState().nodes.find((node) => node.tag === "Reality-Link");
+const realityWarnings = reloadedApi.validateConfig(reloadedApi.buildConfig());
+if (realityWarnings.some((warning) => warning.includes("Reality-Link"))) {
+  throw new Error(`Expected a complete Reality node to pass validation: ${realityWarnings.join(" | ")}`);
+}
+if (!realityNode?.realityEnabled) throw new Error("Expected Reality fields to persist on the imported node");
+
+const groupsBeforeDelete = reloadedApi.getState().groups;
+const nodeIdByTag = (tag) => reloadedApi.getState().nodes.find((node) => node.tag === tag)?.id;
+if (reloadedApi.getState().nodes.find((node) => node.tag === "HK-SS")?.detour !== "SG-Trojan") {
+  throw new Error("Expected HK-SS to chain through SG-Trojan before deletion test");
+}
+reloadedApi.replaceGroups([
+  ...groupsBeforeDelete,
+  { tag: "PICKED", type: "selector", members: ["Reality-Link", "Reality-UDP443", "Reality-JSON", "SG-Trojan"], default: "Reality-Link" },
+]);
+reloadedApi.deleteNode(nodeIdByTag("Reality-Link"));
+reloadedApi.deleteSelectedNodes([nodeIdByTag("Reality-UDP443"), nodeIdByTag("SG-Trojan")]);
+const pickedGroup = reloadedApi.getState().groups.find((group) => group.tag === "PICKED");
+if (JSON.stringify(pickedGroup.members) !== JSON.stringify(["Reality-JSON"]) || pickedGroup.default !== "") {
+  throw new Error(`Expected deleted nodes to be unchecked from group members/default: ${JSON.stringify(pickedGroup)}`);
+}
+if (reloadedApi.getState().nodes.find((node) => node.tag === "HK-SS")?.detour !== "") {
+  throw new Error("Expected deleting a chain upstream node to reset dependent detour");
+}
+if (reloadedApi.validateConfig(reloadedApi.buildConfig()).some((warning) => warning.includes("不存在的成员") || warning.includes("链式上游"))) {
+  throw new Error("Expected no dangling group/chain warnings after deleting nodes");
+}
+
+reloadedApi.importText(`proxies:
+  - name: V6 Only
+    type: trojan
+    server: v6.example.com
+    port: 443
+    password: pass
+    ip-version: ipv6
+  - name: V4 Prefer Chained
+    type: trojan
+    server: chained.example.com
+    port: 443
+    password: pass
+    ip-version: ipv4-prefer
+    dialer-proxy: V6 Only
+`, "ip-version.yaml");
+reloadedApi.importText(JSON.stringify({ outbounds: [
+  { type: "socks", tag: "Legacy Strategy", server: "legacy.example.com", server_port: 1080, domain_strategy: "prefer_ipv6" },
+  { type: "socks", tag: "Resolver Object", server: "obj.example.com", server_port: 1080, domain_resolver: { server: "ggdns", strategy: "ipv4_only" } },
+] }), "ip-strategy.json");
+const strategyConfig = reloadedApi.buildConfig();
+const strategyOutbounds = new Map(strategyConfig.outbounds.map((item) => [item.tag, item]));
+const v6Only = strategyOutbounds.get("V6-Only");
+if (v6Only?.domain_resolver?.strategy !== "ipv6_only" || v6Only.domain_resolver.server !== strategyConfig.route.default_domain_resolver || "domain_strategy" in v6Only) {
+  throw new Error(`Expected mihomo ip-version to become domain_resolver.strategy: ${JSON.stringify(v6Only)}`);
+}
+if ("domain_resolver" in strategyOutbounds.get("V4-Prefer-Chained")) {
+  throw new Error("Expected chained node to omit dial domain_resolver because sing-box ignores it with detour");
+}
+if (strategyOutbounds.get("Legacy-Strategy")?.domain_resolver?.strategy !== "prefer_ipv6") {
+  throw new Error("Expected legacy sing-box domain_strategy to migrate into domain_resolver.strategy");
+}
+const resolverObject = strategyOutbounds.get("Resolver-Object")?.domain_resolver;
+if (resolverObject?.server !== "ggdns" || resolverObject.strategy !== "ipv4_only") {
+  throw new Error("Expected sing-box domain_resolver object to round-trip server and strategy");
+}
+const strategyWarnings = reloadedApi.validateConfig(reloadedApi.buildConfig());
+if (!strategyWarnings.some((warning) => warning.includes("V4-Prefer-Chained") && warning.includes("忽略"))) {
+  throw new Error("Expected warning that chained node ignores its IP strategy");
+}
+if (strategyWarnings.some((warning) => warning.includes("domain_strategy"))) {
+  throw new Error("Expected per-node IP strategy not to trigger legacy domain_strategy warning");
+}
+// Anti-leak setup: global resolver ggdns dialing through DNS-PROXY, nodes only pick an IP strategy.
+reloadedApi.importText(JSON.stringify({ outbounds: [
+  { type: "socks", tag: "DNS Path IP", server: "203.0.113.10", server_port: 1080 },
+  { type: "socks", tag: "DNS Path Domain", server: "dnspath.example.com", server_port: 1080 },
+] }), "dns-path.json");
+const groupsForLoopTest = reloadedApi.getState().groups.filter((group) => group.tag !== "DNS-PROXY");
+reloadedApi.replaceGroups([...groupsForLoopTest, { tag: "DNS-PROXY", type: "selector", members: ["DNS-Path-IP"], allowDirectFallback: false }]);
+reloadedApi.updateSettings({ defaultDomainResolver: "ggdns", dnsRemoteDetour: "DNS-PROXY" });
+const antiLeakConfig = reloadedApi.buildConfig();
+if (JSON.stringify(antiLeakConfig.outbounds.find((item) => item.tag === "V6-Only")?.domain_resolver) !== JSON.stringify({ server: "ggdns", strategy: "ipv6_only" })) {
+  throw new Error("Expected strategy-only node to keep the global ggdns resolver");
+}
+if (reloadedApi.validateConfig(antiLeakConfig).some((warning) => warning.includes("启动循环"))) {
+  throw new Error("Expected no loop warning when DNS-PROXY only contains IP nodes");
+}
+reloadedApi.replaceGroups([...groupsForLoopTest, { tag: "DNS-PROXY", type: "selector", members: ["DNS-Path-IP", "DNS-Path-Domain"], allowDirectFallback: false }]);
+const loopWarnings = reloadedApi.validateConfig(reloadedApi.buildConfig()).filter((warning) => warning.includes("启动循环"));
+if (loopWarnings.length !== 1 || !loopWarnings[0].includes("DNS-Path-Domain") || loopWarnings[0].includes("V6-Only") || loopWarnings[0].includes("local-dns")) {
+  throw new Error(`Expected loop warning only for domain nodes inside ggdns's detour, without suggesting local-dns: ${loopWarnings.join(" | ")}`);
+}
+reloadedApi.updateSettings({ enableDns: false });
+if ("domain_resolver" in reloadedApi.buildConfig().outbounds.find((item) => item.tag === "V6-Only")) {
+  throw new Error("Expected no outbound domain_resolver when DNS is disabled");
+}
+reloadedApi.updateSettings({ enableDns: true });
+
 reloadedApi.updateSettings({ enableTun: true, tunStack: "system", tunMultiQueue: true, enableCacheFile: true, cacheBufferSize: "4MB", cacheFlushInterval: "5m" });
 const config114 = reloadedApi.buildConfig();
 const tun114 = config114.inbounds.find((inbound) => inbound.type === "tun");

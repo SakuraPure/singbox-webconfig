@@ -10,7 +10,7 @@
 - 订阅链接管理：保存订阅 URL，可尝试浏览器直接抓取；如果返回 base64、分享链接或 mihomo YAML，会自动转换并存入该订阅同名的节点文件夹。再次抓取会覆盖对应文件夹的全部节点，抓取失败或未识别到节点时保留原内容。输入 URL 直接抓取也会自动保存订阅，同名的不同订阅各自使用独立文件夹。如果遇到跨域限制，可以复制订阅内容后粘贴导入。
 - 可视化规则集：支持 remote/local/inline `rule_set`，规则页选择的类型会作为最终配置的唯一类型，不再被其他页面转换。
 - 可视化路由规则：支持规则集、域名后缀、关键词、正则、IP CIDR、私有 IP、IP 版本、端口、协议、进程、Clash 模式、route-options、resolve 和原始 JSON 条件。
-- 自定义分流组：支持 `selector` 和 `urltest`，可包含全部节点或手动选择成员。
+- 自定义分流组：支持 `selector` 和 `urltest`，可包含全部节点或手动选择成员。删除节点（单个、批量或订阅刷新后消失）时会自动从分流组成员、默认选项和其他节点的链式上游中移除；编辑节点改名时这些引用会同步改名。
 - 独立 DNS 架构页：可配置 `hosts_fix`、`local-dns`、`fakeip`、`ggdns`、`backup-dns`、DNS 规则模板、`evaluate`/`match_response` 和入口联动。
 - DNS 预设库：内置“严格防泄漏”和“游戏兼容”，支持保存当前 DNS、自定义预设搜索筛选、单个/批量 JSON 导出与导入。
 - DNS Wiki：内置 sing-box 1.14 DNS 顶层字段、server 类型、rule/action、规则集联动、Fake-IP、缓存、启动流程和常见错误说明。
@@ -45,6 +45,7 @@ node smoke-test.mjs
 - 路由规则使用 `action: "route"` 与 `outbound`，拒绝和 DNS 劫持使用 `action: "reject"` / `action: "hijack-dns"`，不再生成 legacy `block`/`dns` 特殊出站。
 - 分流组使用 sing-box outbound 的 `selector` 与 `urltest`。
 - 节点链式代理使用 outbound Dial Fields 的 `detour`，只在上游不是 `DIRECT` 且不是自身时输出。
+- 节点可单独设置 IP 策略（优先/仅 IPv4、优先/仅 IPv6）与域名解析器，生成 1.12+ 的 outbound `domain_resolver: { server, strategy }`，不再输出已移除的 `domain_strategy`；未选解析器时使用 `route.default_domain_resolver`。DNS 未启用或节点使用链式上游时不输出（sing-box 设置 detour 后会忽略其他 Dial Fields）。mihomo 的 `ip-version` 与 sing-box JSON 中的 `domain_resolver`/旧 `domain_strategy` 导入时自动转换。
 - 已启用的 remote 规则集输出 URL 与 1.14 `http_client`，local 规则集输出用户填写的 path，inline 规则集输出内联 rules；三者不会相互转换。
 - 每个 remote 规则集可在规则页单独选择 `DIRECT`、节点或分流组作为下载出站；相同出站自动复用同一个 `http_client`，local/inline 不创建下载 client。
 - DNS 页的规则集条件从规则页已有条目中多选，选择器会显示 tag、remote/local/inline 类型和启用状态，不再依赖手动输入标签。
@@ -82,7 +83,8 @@ node smoke-test.mjs
 - `cipher/password/uuid/flow/alpn/sni/servername/client-fingerprint` → 协议凭据和 TLS
 - `network/ws-opts/grpc-opts/http-opts` → sing-box transport
 - `skip-cert-verify` → `tls.insecure`
-- `reality-opts` → `tls.reality`
+- `reality-opts` → `tls.reality`；`vless://` 分享链接的 `security=reality`、`pbk`、`sid`、`fp` 分别映射为 `tls.reality.enabled`、`public_key`、`short_id` 与 `tls.utls.fingerprint`。Reality 节点强制启用 TLS，未设置 uTLS 指纹时自动使用 `chrome`（sing-box 的 Reality 客户端要求 uTLS）。
+- `flow` 的 Xray 变体 `xtls-rprx-vision-udp443` 会归一为 sing-box 支持的 `xtls-rprx-vision`；Vision 搭配非 TCP 传输或 multiplex 时右侧会给出告警。
 - anytls（以及 trojan/hysteria2/tuic）在 sing-box 中强制要求 TLS：即使 mihomo 条目没有写 `tls: true`，导入和生成也会补上 `tls`，anytls 的 `password` 与 `sni` 分别写入 outbound 的 `password` 与 `tls.server_name`，`anytls://` 分享链接的 userinfo 也按密码解析。
 
 完整 mihomo 规则、策略组和 provider 当前不会自动转换；规则和分流组仍建议在 WebUI 里可视化编辑。
