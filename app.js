@@ -50,16 +50,50 @@
   const RULE_REORDER_MOVE_THRESHOLD = 8;
 
   const views = [
-    { id: "overview", label: "总览", icon: "⌂", title: "工作台", eyebrow: "配置总览" },
-    { id: "nodes", label: "节点", icon: "◈", title: "节点管理", eyebrow: "导入与自定义" },
-    { id: "subscriptions", label: "订阅", icon: "⇣", title: "订阅链接", eyebrow: "来源管理" },
-    { id: "groups", label: "分流组", icon: "◎", title: "分流组", eyebrow: "selector 与 urltest" },
-    { id: "rules", label: "规则", icon: "☷", title: "规则与规则集", eyebrow: "可视化路由" },
-    { id: "dns", label: "DNS", icon: "◇", title: "DNS 架构", eyebrow: "服务器与解析规则" },
-    { id: "wiki", label: "Wiki", icon: "?", title: "配置 Wiki", eyebrow: "概念、字段与排错" },
-    { id: "labs", label: "实验室", icon: "⚗", title: "实验室", eyebrow: "实验性功能" },
-    { id: "settings", label: "设置", icon: "⚙", title: "高级设置", eyebrow: "入站与实验功能" },
+    { id: "overview", label: "总览", icon: "overview", title: "工作台", eyebrow: "配置总览", section: "配置" },
+    { id: "nodes", label: "节点", icon: "nodes", title: "节点管理", eyebrow: "导入与自定义", section: "配置" },
+    { id: "subscriptions", label: "订阅", icon: "subscriptions", title: "订阅链接", eyebrow: "来源管理", section: "配置" },
+    { id: "groups", label: "分流组", icon: "groups", title: "分流组", eyebrow: "selector 与 urltest", section: "配置" },
+    { id: "rules", label: "规则", icon: "rules", title: "规则与规则集", eyebrow: "可视化路由", section: "配置" },
+    { id: "dns", label: "DNS", icon: "dns", title: "DNS 架构", eyebrow: "服务器与解析规则", section: "配置" },
+    { id: "settings", label: "设置", icon: "settings", title: "高级设置", eyebrow: "入站与实验功能", section: "配置" },
+    { id: "wiki", label: "Wiki", icon: "wiki", title: "配置 Wiki", eyebrow: "概念、字段与排错", section: "参考" },
+    { id: "labs", label: "实验室", icon: "labs", title: "实验室", eyebrow: "实验性功能", section: "参考" },
   ];
+
+  // Lucide-style stroke icons, rendered inline so the page stays dependency-free.
+  const ICONS = {
+    overview: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
+    nodes: '<rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/>',
+    subscriptions: '<path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/>',
+    groups: '<path d="m12 2 9 5-9 5-9-5 9-5z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/>',
+    rules: '<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>',
+    dns: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+    settings: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+    wiki: '<path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/>',
+    labs: '<path d="M9 3h6"/><path d="M10 3v6l-5.6 9.6A2 2 0 0 0 6.1 21h11.8a2 2 0 0 0 1.7-2.4L14 9V3"/><path d="M7 15h10"/>',
+    edit: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
+    copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+    trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+    up: '<path d="m18 15-6-6-6 6"/>',
+    down: '<path d="m6 9 6 6 6-6"/>',
+    left: '<path d="m15 18-6-6 6-6"/>',
+    right: '<path d="m9 18 6-6-6-6"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
+    reset: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+    panel: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>',
+    close: '<path d="M18 6 6 18M6 6l12 12"/>',
+    format: '<path d="M21 6H3M15 12H3M17 18H3"/>',
+  };
+
+  function icon(name) {
+    return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`;
+  }
+
+  function iconButton(name, title, attrs, extraClass = "") {
+    return `<button class="icon-button ${extraClass}" title="${escapeAttr(title)}" aria-label="${escapeAttr(title)}" ${attrs}>${icon(name)}</button>`;
+  }
 
   const outboundTypes = [
     { value: "shadowsocks", label: "Shadowsocks" },
@@ -574,6 +608,7 @@
   let currentGroupId = null;
   let currentRuleId = null;
   let currentRuleSetId = null;
+  let previewJson = "{}";
   const ruleReorderState = {
     pointerId: null,
     ruleId: "",
@@ -633,6 +668,7 @@
   init();
 
   function init() {
+    renderStaticIcons();
     render();
     bindGlobalEvents();
   }
@@ -648,17 +684,24 @@
 
   function renderNavigation() {
     els.navList.innerHTML = views
-      .map((view) => {
+      .map((view, index) => {
         const count = getViewCount(view.id);
-        return `
+        const heading = view.section !== views[index - 1]?.section ? `<span class="nav-section">${escapeHtml(view.section)}</span>` : "";
+        return `${heading}
           <button class="nav-button ${state.ui.currentView === view.id ? "active" : ""}" data-view="${view.id}">
-            <span class="nav-icon" aria-hidden="true">${view.icon}</span>
+            <span class="nav-icon">${icon(view.icon)}</span>
             <span class="nav-label">${escapeHtml(view.label)}</span>
             <span class="nav-meta">${count}</span>
           </button>
         `;
       })
       .join("");
+  }
+
+  function renderStaticIcons() {
+    document.querySelectorAll("[data-icon]").forEach((element) => {
+      element.innerHTML = icon(element.dataset.icon);
+    });
   }
 
   function renderCurrentView() {
@@ -675,6 +718,9 @@
 
     bindPanelEvents(active.id);
     els.contentGrid.classList.toggle("preview-collapsed", state.ui.previewCollapsed);
+    const collapseLabel = state.ui.previewCollapsed ? "展开预览" : "折叠预览";
+    els.collapsePreviewButton.title = collapseLabel;
+    els.collapsePreviewButton.setAttribute?.("aria-label", collapseLabel);
     els.contentGrid.classList.toggle("wiki-view", active.id === "wiki" || active.id === "labs");
   }
 
@@ -828,9 +874,9 @@
         </div>
         <div class="row-actions">
           <button class="ghost-button" data-action="apply-saved-config" data-id="${escapeAttr(item.id)}">载入</button>
-          <button class="icon-button" title="复制 JSON" aria-label="复制 JSON" data-action="copy-saved-config" data-id="${escapeAttr(item.id)}">⧉</button>
-          <button class="icon-button" title="下载 JSON" aria-label="下载 JSON" data-action="download-saved-config" data-id="${escapeAttr(item.id)}">↧</button>
-          <button class="danger-button" data-action="delete-saved-config" data-id="${escapeAttr(item.id)}">删除</button>
+          ${iconButton("copy", "复制 JSON", `data-action="copy-saved-config" data-id="${escapeAttr(item.id)}"`)}
+          ${iconButton("download", "下载 JSON", `data-action="download-saved-config" data-id="${escapeAttr(item.id)}"`)}
+          ${iconButton("trash", "删除", `data-action="delete-saved-config" data-id="${escapeAttr(item.id)}"`, "danger")}
         </div>
       </article>
     `;
@@ -856,7 +902,7 @@
         </div>
         <div class="row-actions">
           <button class="ghost-button" data-action="apply-saved-template" data-id="${escapeAttr(item.id)}">应用</button>
-          <button class="danger-button" data-action="delete-saved-template" data-id="${escapeAttr(item.id)}">删除</button>
+          ${iconButton("trash", "删除", `data-action="delete-saved-template" data-id="${escapeAttr(item.id)}"`, "danger")}
         </div>
       </article>
     `;
@@ -977,7 +1023,7 @@
         </div>
         <div class="row-actions">
           <button class="ghost-button" data-action="filter-node-folder" data-id="${escapeAttr(folder.id)}">查看</button>
-          <button class="danger-button" data-action="delete-node-folder" data-id="${escapeAttr(folder.id)}">删除</button>
+          ${iconButton("trash", "删除", `data-action="delete-node-folder" data-id="${escapeAttr(folder.id)}"`, "danger")}
         </div>
       </article>
     `;
@@ -1348,7 +1394,7 @@
         <div class="button-row dns-preset-actions">
           <button class="${active ? "ghost-button" : "primary-button"}" data-action="apply-dns-preset" data-preset="${escapeAttr(preset.id)}" ${active ? "disabled" : ""}>${active ? "已应用" : "应用"}</button>
           <button class="ghost-button" data-action="export-dns-preset" data-id="${escapeAttr(preset.id)}">导出</button>
-          ${preset.source === "custom" ? `<button class="danger-button" data-action="delete-dns-preset" data-id="${escapeAttr(preset.id)}">删除</button>` : ""}
+          ${preset.source === "custom" ? iconButton("trash", "删除", `data-action="delete-dns-preset" data-id="${escapeAttr(preset.id)}"`, "danger") : ""}
         </div>
       </article>
     `;
@@ -1860,9 +1906,9 @@
           <div class="row-meta">${detail.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>
         </div>
         <div class="row-actions">
-          <button class="icon-button" title="编辑" aria-label="编辑" data-action="edit-node" data-id="${escapeAttr(node.id)}">✎</button>
-          <button class="icon-button" title="复制" aria-label="复制" data-action="clone-node" data-id="${escapeAttr(node.id)}">⧉</button>
-          <button class="danger-button" data-action="delete-node" data-id="${escapeAttr(node.id)}">删除</button>
+          ${iconButton("edit", "编辑", `data-action="edit-node" data-id="${escapeAttr(node.id)}"`)}
+          ${iconButton("copy", "复制", `data-action="clone-node" data-id="${escapeAttr(node.id)}"`)}
+          ${iconButton("trash", "删除", `data-action="delete-node" data-id="${escapeAttr(node.id)}"`, "danger")}
         </div>
       </article>
     `;
@@ -1884,8 +1930,8 @@
         </div>
         <div class="row-actions">
           <button class="ghost-button" data-action="fetch-subscription-id" data-id="${escapeAttr(sub.id)}">抓取</button>
-          <button class="icon-button" title="复制 URL" aria-label="复制 URL" data-action="copy-subscription" data-id="${escapeAttr(sub.id)}">⧉</button>
-          <button class="danger-button" data-action="delete-subscription" data-id="${escapeAttr(sub.id)}">删除</button>
+          ${iconButton("copy", "复制 URL", `data-action="copy-subscription" data-id="${escapeAttr(sub.id)}"`)}
+          ${iconButton("trash", "删除", `data-action="delete-subscription" data-id="${escapeAttr(sub.id)}"`, "danger")}
         </div>
       </article>
     `;
@@ -1916,10 +1962,10 @@
           <div class="row-meta">${meta.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>
         </div>
         <div class="row-actions">
-          <button class="icon-button" title="上移" aria-label="上移" data-action="move-group" data-id="${escapeAttr(group.id)}" data-direction="-1">↑</button>
-          <button class="icon-button" title="下移" aria-label="下移" data-action="move-group" data-id="${escapeAttr(group.id)}" data-direction="1">↓</button>
-          <button class="icon-button" title="编辑" aria-label="编辑" data-action="edit-group" data-id="${escapeAttr(group.id)}">✎</button>
-          <button class="danger-button" data-action="delete-group" data-id="${escapeAttr(group.id)}">删除</button>
+          ${iconButton("up", "上移", `data-action="move-group" data-id="${escapeAttr(group.id)}" data-direction="-1"`)}
+          ${iconButton("down", "下移", `data-action="move-group" data-id="${escapeAttr(group.id)}" data-direction="1"`)}
+          ${iconButton("edit", "编辑", `data-action="edit-group" data-id="${escapeAttr(group.id)}"`)}
+          ${iconButton("trash", "删除", `data-action="delete-group" data-id="${escapeAttr(group.id)}"`, "danger")}
         </div>
       </article>
     `;
@@ -1952,9 +1998,9 @@
           <div class="row-meta">${meta.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>
         </div>
         <div class="row-actions">
-          <button class="icon-button" title="编辑" aria-label="编辑" data-action="edit-ruleset" data-id="${escapeAttr(ruleSet.id)}">✎</button>
-          <button class="icon-button" title="复制" aria-label="复制" data-action="clone-ruleset" data-id="${escapeAttr(ruleSet.id)}">⧉</button>
-          <button class="danger-button" data-action="delete-ruleset" data-id="${escapeAttr(ruleSet.id)}">删除</button>
+          ${iconButton("edit", "编辑", `data-action="edit-ruleset" data-id="${escapeAttr(ruleSet.id)}"`)}
+          ${iconButton("copy", "复制", `data-action="clone-ruleset" data-id="${escapeAttr(ruleSet.id)}"`)}
+          ${iconButton("trash", "删除", `data-action="delete-ruleset" data-id="${escapeAttr(ruleSet.id)}"`, "danger")}
         </div>
       </article>
     `;
@@ -1979,10 +2025,10 @@
           <div class="row-meta">${meta.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>
         </div>
         <div class="row-actions">
-          <button class="icon-button" title="上移" aria-label="上移" data-action="move-rule" data-id="${escapeAttr(rule.id)}" data-direction="-1">↑</button>
-          <button class="icon-button" title="下移" aria-label="下移" data-action="move-rule" data-id="${escapeAttr(rule.id)}" data-direction="1">↓</button>
-          <button class="icon-button" title="编辑" aria-label="编辑" data-action="edit-rule" data-id="${escapeAttr(rule.id)}">✎</button>
-          <button class="danger-button" data-action="delete-rule" data-id="${escapeAttr(rule.id)}">删除</button>
+          ${iconButton("up", "上移", `data-action="move-rule" data-id="${escapeAttr(rule.id)}" data-direction="-1"`)}
+          ${iconButton("down", "下移", `data-action="move-rule" data-id="${escapeAttr(rule.id)}" data-direction="1"`)}
+          ${iconButton("edit", "编辑", `data-action="edit-rule" data-id="${escapeAttr(rule.id)}"`)}
+          ${iconButton("trash", "删除", `data-action="delete-rule" data-id="${escapeAttr(rule.id)}"`, "danger")}
         </div>
       </article>
     `;
@@ -2041,8 +2087,10 @@
     if (!button) return;
 
     if (button.classList.contains("nav-button")) {
+      const changed = state.ui.currentView !== button.dataset.view;
       state.ui.currentView = button.dataset.view;
       render();
+      if (changed && typeof window.scrollTo === "function") window.scrollTo(0, 0);
       return;
     }
 
@@ -2115,6 +2163,7 @@
       "open-view": () => {
         state.ui.currentView = button.dataset.viewTarget;
         render();
+        if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
       },
     };
 
@@ -2351,12 +2400,29 @@
   function refreshPreview() {
     const config = buildConfig();
     const warnings = validateConfig(config);
-    els.configPreview.textContent = JSON.stringify(config, null, 2);
+    previewJson = JSON.stringify(config, null, 2);
+    els.configPreview.innerHTML = highlightJson(previewJson);
     els.warningList.innerHTML = warnings.length
       ? warnings.map((warning) => `<div class="warning-item">${escapeHtml(warning)}</div>`).join("")
       : `<div class="warning-item ok">基础校验通过，JSON 可解析。</div>`;
+    els.warningList.dataset.count = String(warnings.length);
     els.warningCount.textContent = String(warnings.length);
     els.profileSummary.textContent = `${state.meta.name} · ${state.nodes.length} 节点 · ${state.groups.filter((group) => group.enabled).length} 分组 · ${state.rules.filter((rule) => rule.enabled).length} 规则`;
+  }
+
+
+  function highlightJson(json) {
+    let html = "";
+    let last = 0;
+    const tokens = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+    for (const match of json.matchAll(tokens)) {
+      const [token, string, colon, literal] = match;
+      html += escapeHtml(json.slice(last, match.index));
+      if (string) html += `<span class="${colon ? "json-key" : "json-string"}">${escapeHtml(string)}</span>${colon || ""}`;
+      else html += `<span class="${literal ? "json-literal" : "json-number"}">${token}</span>`;
+      last = match.index + token.length;
+    }
+    return html + escapeHtml(json.slice(last));
   }
 
   function refreshCounts() {
@@ -5834,11 +5900,11 @@
   }
 
   function copyConfig() {
-    copyText(els.configPreview.textContent).then(() => showToast("配置已复制"));
+    copyText(previewJson).then(() => showToast("配置已复制"));
   }
 
   function downloadConfig() {
-    downloadJson("config.json", JSON.parse(els.configPreview.textContent));
+    downloadJson("config.json", JSON.parse(previewJson));
   }
 
   // Android sing-box uses the platform VPN service. Keep a portable config,
@@ -6017,7 +6083,7 @@
       <div class="data-row">
         <div>
           <div class="row-title">
-            <span class="badge">${escapeHtml(label)}</span>
+            <span class="badge row-label">${escapeHtml(label)}</span>
             <strong>${escapeHtml(value)}</strong>
           </div>
         </div>
@@ -6030,7 +6096,7 @@
       <div class="data-row">
         <div>
           <div class="row-title">
-            <span class="badge">${escapeHtml(label)}</span>
+            <span class="badge row-label">${escapeHtml(label)}</span>
             <strong>${tags.map((tag) => escapeHtml(tag)).join(" · ")}</strong>
           </div>
         </div>
@@ -6715,9 +6781,9 @@
     const page = Math.min(Math.max(Number(state.ui.rulesetHubPage) || 1, 1), rulesetHubTotalPages());
     const total = rulesetHubTotalPages();
     return `
-      <button class="icon-button" data-action="prev-ruleset-hub-page" title="上一页" aria-label="上一页" ${page <= 1 ? "disabled" : ""}>←</button>
+      ${iconButton("left", "上一页", `data-action="prev-ruleset-hub-page" ${page <= 1 ? "disabled" : ""}`)}
       <span class="badge">${page} / ${total}</span>
-      <button class="icon-button" data-action="next-ruleset-hub-page" title="下一页" aria-label="下一页" ${page >= total ? "disabled" : ""}>→</button>
+      ${iconButton("right", "下一页", `data-action="next-ruleset-hub-page" ${page >= total ? "disabled" : ""}`)}
     `;
   }
 
@@ -6875,6 +6941,8 @@
 
   if (window.__SINGBOX_WEBCONFIG_TEST__) {
     window.__SINGBOX_WEBCONFIG_TEST_API__ = {
+      getPreviewJson: () => previewJson,
+      highlightJson,
       importText,
       fetchSubscriptionFromInputs,
       fetchSubscriptionById,

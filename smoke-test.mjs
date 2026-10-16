@@ -168,8 +168,23 @@ for (const sectionId of ["top-level", "rule-actions", "fakeip-linkage", "errors"
   }
 }
 
-const preview = elements.get("configPreview").textContent;
+const previewApi = context.window.__SINGBOX_WEBCONFIG_TEST_API__;
+const preview = previewApi.getPreviewJson();
 const config = JSON.parse(preview);
+const highlightedPreview = elements.get("configPreview").innerHTML;
+if (!highlightedPreview.includes('class="json-key"') || !highlightedPreview.includes('class="json-literal"')) {
+  throw new Error("Expected config preview to render syntax-highlighted JSON");
+}
+const unhighlightedPreview = highlightedPreview
+  .replace(/<[^>]+>/g, "")
+  .replace(/&quot;/g, '"')
+  .replace(/&#039;/g, "'")
+  .replace(/&lt;/g, "<")
+  .replace(/&gt;/g, ">")
+  .replace(/&amp;/g, "&");
+if (unhighlightedPreview !== preview) {
+  throw new Error("Expected highlighted preview text to match the generated JSON exactly");
+}
 const generatedConfigUrl = new URL("./.codex-tasks/20260706-singbox-114-support/raw/generated-config.json", import.meta.url);
 const convertedConfigUrl = new URL("./.codex-tasks/20260706-singbox-114-support/raw/converted-config.json", import.meta.url);
 

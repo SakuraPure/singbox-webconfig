@@ -10,7 +10,7 @@
     <div id="app" class="app-shell">
       <aside class="sidebar" aria-label="应用导航">
         <div class="brand-block">
-          <div class="brand-mark">SB</div>
+          <div class="brand-mark" aria-hidden="true">SB</div>
           <div>
             <h1>sing-box 配置工坊</h1>
             <p>节点、订阅、规则和分流组一处生成</p>
@@ -36,39 +36,24 @@
       </aside>
 
       <main class="workspace">
-        <div class="workspace-header">
-          <header class="topbar">
-            <div>
-              <p class="eyebrow" id="sectionEyebrow">配置总览</p>
-              <h2 id="sectionTitle">工作台</h2>
+        <header class="topbar">
+          <div class="topbar-title">
+            <p class="eyebrow" id="sectionEyebrow">配置总览</p>
+            <h2 id="sectionTitle">工作台</h2>
+          </div>
+          <div class="topbar-actions">
+            <div class="button-group" role="group" aria-label="工坊状态">
+              <button class="icon-button" id="importStateButton" title="导入工坊状态" aria-label="导入工坊状态"><span data-icon="upload"></span></button>
+              <button class="icon-button" id="exportStateButton" title="导出工坊状态" aria-label="导出工坊状态"><span data-icon="download"></span></button>
+              <button class="icon-button" id="resetButton" title="恢复默认模板" aria-label="恢复默认模板"><span data-icon="reset"></span></button>
             </div>
-            <div class="topbar-actions">
-              <button class="icon-button" id="importStateButton" title="导入工坊状态" aria-label="导入工坊状态">
-                <span aria-hidden="true">↥</span>
-              </button>
-              <button class="icon-button" id="exportStateButton" title="导出工坊状态" aria-label="导出工坊状态">
-                <span aria-hidden="true">↧</span>
-              </button>
-              <button class="icon-button" id="resetButton" title="恢复默认模板" aria-label="恢复默认模板">
-                <span aria-hidden="true">↺</span>
-              </button>
-              <button class="primary-button" id="downloadButton">下载 config.json</button>
-              <button class="ghost-button" id="downloadAndroidButton" title="生成适配 sing-box for Android 的配置">下载 Android 配置</button>
-              <button class="ghost-button" id="downloadIosButton" title="生成适配 sing-box for iOS 的配置">下载 iOS 配置</button>
+            <div class="button-group download-group" role="group" aria-label="下载配置">
+              <button class="primary-button" id="downloadButton"><span data-icon="download"></span>下载 config.json</button>
+              <button class="ghost-button" id="downloadAndroidButton" title="生成适配 sing-box for Android 的配置">Android</button>
+              <button class="ghost-button" id="downloadIosButton" title="生成适配 sing-box for iOS 的配置">iOS</button>
             </div>
-          </header>
-
-          <section class="notice-band">
-            <div>
-              <strong>生成目标</strong>
-              <span id="profileSummary"></span>
-            </div>
-            <div class="notice-actions">
-              <button class="ghost-button" id="copyButton">复制配置</button>
-              <button class="ghost-button" id="formatButton">重新格式化</button>
-            </div>
-          </section>
-        </div>
+          </div>
+        </header>
 
         <div class="content-grid">
           <section class="panel editor-panel">
@@ -85,14 +70,15 @@
 
           <aside class="preview-panel">
             <div class="preview-header">
-              <div>
+              <div class="preview-title">
                 <p class="eyebrow">实时预览</p>
                 <h3>config.json</h3>
+                <p id="profileSummary" class="preview-summary"></p>
               </div>
               <div class="preview-actions">
-                <button class="icon-button" id="collapsePreviewButton" title="折叠预览" aria-label="折叠预览">
-                  <span aria-hidden="true">⇆</span>
-                </button>
+                <button class="icon-button" id="copyButton" title="复制配置" aria-label="复制配置"><span data-icon="copy"></span></button>
+                <button class="icon-button" id="formatButton" title="重新格式化" aria-label="重新格式化"><span data-icon="format"></span></button>
+                <button class="icon-button" id="collapsePreviewButton" title="折叠预览" aria-label="折叠预览"><span data-icon="panel"></span></button>
               </div>
             </div>
             <div class="warning-list" id="warningList"></div>
@@ -109,7 +95,7 @@
             <p class="eyebrow">节点</p>
             <h3 id="nodeDialogTitle">新增节点</h3>
           </div>
-          <button class="icon-button" type="button" data-action="close-dialog" aria-label="关闭">×</button>
+          <button class="icon-button" type="button" data-action="close-dialog" title="关闭" aria-label="关闭"><span data-icon="close"></span></button>
         </header>
         <div class="form-grid" id="nodeFormFields"></div>
         <footer>
@@ -126,7 +112,7 @@
             <p class="eyebrow">分流组</p>
             <h3 id="groupDialogTitle">新增分流组</h3>
           </div>
-          <button class="icon-button" type="button" data-action="close-dialog" aria-label="关闭">×</button>
+          <button class="icon-button" type="button" data-action="close-dialog" title="关闭" aria-label="关闭"><span data-icon="close"></span></button>
         </header>
         <div class="form-grid" id="groupFormFields"></div>
         <footer>
@@ -143,7 +129,7 @@
             <p class="eyebrow">路由规则</p>
             <h3 id="ruleDialogTitle">新增规则</h3>
           </div>
-          <button class="icon-button" type="button" data-action="close-dialog" aria-label="关闭">×</button>
+          <button class="icon-button" type="button" data-action="close-dialog" title="关闭" aria-label="关闭"><span data-icon="close"></span></button>
         </header>
         <div class="form-grid" id="ruleFormFields"></div>
         <footer>
@@ -160,7 +146,7 @@
             <p class="eyebrow">规则集</p>
             <h3 id="ruleSetDialogTitle">新增规则集</h3>
           </div>
-          <button class="icon-button" type="button" data-action="close-dialog" aria-label="关闭">×</button>
+          <button class="icon-button" type="button" data-action="close-dialog" title="关闭" aria-label="关闭"><span data-icon="close"></span></button>
         </header>
         <div class="form-grid" id="ruleSetFormFields"></div>
         <footer>
