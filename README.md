@@ -83,7 +83,7 @@ node smoke-test.mjs
 - `cipher/password/uuid/flow/alpn/sni/servername/client-fingerprint` → 协议凭据和 TLS
 - `network/ws-opts/grpc-opts/http-opts` → sing-box transport
 - `skip-cert-verify` → `tls.insecure`
-- `reality-opts` → `tls.reality`；`vless://` 分享链接的 `security=reality`、`pbk`、`sid`、`fp` 分别映射为 `tls.reality.enabled`、`public_key`、`short_id` 与 `tls.utls.fingerprint`。Reality 节点强制启用 TLS，未设置 uTLS 指纹时自动使用 `chrome`（sing-box 的 Reality 客户端要求 uTLS）。
+- `reality-opts` → `tls.reality`；`vless://` 分享链接的 `security=reality`、`pbk`、`sid`、`fp` 分别映射为 `tls.reality.enabled`、`public_key`、`short_id` 与 `tls.utls.fingerprint`。Reality 节点强制启用 TLS，未设置 uTLS 指纹时自动使用 `chrome`（sing-box 的 Reality 客户端要求 uTLS）。YAML 中带引号或带前导零的 `short-id`（如 `'06'`、`06`）按原文保留，不会被当作数字截成 `6`；`short_id` 不是偶数位十六进制时会给出警告。
 - `flow` 的 Xray 变体 `xtls-rprx-vision-udp443` 会归一为 sing-box 支持的 `xtls-rprx-vision`；Vision 搭配非 TCP 传输或 multiplex 时右侧会给出告警。
 - anytls（以及 trojan/hysteria2/tuic）在 sing-box 中强制要求 TLS：即使 mihomo 条目没有写 `tls: true`，导入和生成也会补上 `tls`，anytls 的 `password` 与 `sni` 分别写入 outbound 的 `password` 与 `tls.server_name`，`anytls://` 分享链接的 userinfo 也按密码解析。
 

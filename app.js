@@ -3508,6 +3508,10 @@
       if (node.realityEnabled && !String(node.realityPublicKey || "").trim()) {
         warnings.push(`节点 ${node.tag} 启用了 Reality 但缺少 public_key，无法完成握手。`);
       }
+      const realityShortId = String(node.realityShortId || "").trim();
+      if (node.realityEnabled && realityShortId && !/^([0-9a-fA-F]{2}){1,8}$/.test(realityShortId)) {
+        warnings.push(`节点 ${node.tag} 的 Reality short_id "${realityShortId}" 不是偶数位（最多 16 位）十六进制，sing-box 启动会报 decode short_id 错误；请对照服务端填写（例如 6 通常应为 06）。`);
+      }
       if (node.realityEnabled && !String(node.serverName || "").trim()) {
         warnings.push(`节点 ${node.tag} 启用了 Reality 但未填写 SNI，将使用服务器地址作为 server_name，通常需要填写伪装站点域名。`);
       }
@@ -4563,11 +4567,14 @@
     }
 
     const unquoted = unquoteYaml(text);
+    // Quoted scalars are always strings (e.g. short-id: '06' must stay "06").
+    if (unquoted !== text) return unquoted;
     const lower = unquoted.toLowerCase();
     if (lower === "true") return true;
     if (lower === "false") return false;
     if (["null", "~"].includes(lower)) return null;
-    if (/^-?\d+(\.\d+)?$/.test(unquoted)) return Number(unquoted);
+    // Keep leading zeros (06, 0123) as text so hex-like ids are not truncated.
+    if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(unquoted)) return Number(unquoted);
     return unquoted;
   }
 

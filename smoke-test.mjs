@@ -840,6 +840,24 @@ reloadedApi.importText(`proxies:
     reality-opts:
       public-key: YamlPublicKey
       short-id: 0123abcd
+  - name: Reality YAML QuotedSid
+    type: vless
+    server: yaml-reality2.example.com
+    port: 443
+    uuid: 55555555-5555-5555-5555-555555555555
+    tls: true
+    servername: www.apple.com
+    reality-opts:
+      public-key: YamlPublicKey
+      short-id: '06'
+  - name: Reality YAML BareSid
+    type: vless
+    server: yaml-reality3.example.com
+    port: 443
+    uuid: 55555555-5555-5555-5555-555555555555
+    tls: true
+    servername: www.apple.com
+    reality-opts: { public-key: YamlPublicKey, short-id: 06 }
 `, "reality.yaml");
 const realityOutbounds = new Map(reloadedApi.buildConfig().outbounds.map((item) => [item.tag, item]));
 const realityLink = realityOutbounds.get("Reality-Link");
@@ -858,6 +876,21 @@ const realityYaml = realityOutbounds.get("Reality-YAML-NoFp");
 if (realityYaml?.tls?.utls?.enabled !== true || realityYaml.tls.utls.fingerprint !== "chrome" || realityYaml.tls.reality?.short_id !== "0123abcd") {
   throw new Error("Expected mihomo Reality node without client-fingerprint to fall back to chrome uTLS and keep short-id");
 }
+for (const tag of ["Reality-YAML-QuotedSid", "Reality-YAML-BareSid"]) {
+  const shortId = realityOutbounds.get(tag)?.tls?.reality?.short_id;
+  if (shortId !== "06") throw new Error(`Expected mihomo short-id 06 to keep its leading zero for ${tag}, got ${JSON.stringify(shortId)}`);
+}
+reloadedApi.importText(`proxies:
+  - { name: Reality YAML OddSid, type: vless, server: odd.example.com, port: 443, uuid: 55555555-5555-5555-5555-555555555555, tls: true, servername: www.apple.com, reality-opts: { public-key: YamlPublicKey, short-id: '6' } }
+`, "reality-odd.yaml");
+const oddSidWarnings = reloadedApi.validateConfig(reloadedApi.buildConfig());
+if (!oddSidWarnings.some((warning) => warning.includes("Reality-YAML-OddSid") && warning.includes("short_id"))) {
+  throw new Error("Expected an odd-length Reality short_id to produce a warning");
+}
+if (oddSidWarnings.some((warning) => warning.includes("Reality-YAML-QuotedSid") && warning.includes("short_id"))) {
+  throw new Error("Expected a valid Reality short_id not to warn");
+}
+reloadedApi.deleteNode(reloadedApi.getState().nodes.find((node) => node.tag === "Reality-YAML-OddSid").id);
 reloadedApi.importText(JSON.stringify({ outbounds: [{ ...realityLink, tag: "Reality JSON" }] }), "reality.json");
 const realityJson = reloadedApi.buildConfig().outbounds.find((item) => item.tag === "Reality-JSON");
 if (JSON.stringify(realityJson?.tls) !== JSON.stringify(realityLink.tls)) {
