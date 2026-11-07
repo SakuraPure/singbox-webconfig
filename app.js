@@ -395,6 +395,8 @@
       nodes: [],
       nodeFolders: [],
       subscriptions: [],
+      subscriptionProxy: "",
+      subStoreBackend: "",
       savedConfigs: [],
       savedTemplates: [],
       savedDnsPresets: [],
@@ -609,6 +611,9 @@
   let currentRuleId = null;
   let currentRuleSetId = null;
   let previewJson = "{}";
+  let lastSyncReport = null;
+  let subStoreCatalog = null;
+  const NODE_LOCAL_FIELDS = ["detour", "domainStrategy", "domainResolver"];
   const ruleReorderState = {
     pointerId: null,
     ruleId: "",
@@ -1036,9 +1041,12 @@
           <div class="section-heading">
             <div>
               <h3>订阅来源</h3>
-              <p>抓取后自动存入订阅同名文件夹；再次抓取会覆盖该文件夹中的全部节点。抓取失败或内容无法识别时保留原节点。</p>
+              <p>抓取后存入订阅同名文件夹。再次抓取时，名称不变的节点更新连接信息，并保留分流组归属和链式代理等设置；订阅里消失的节点会删除；新节点标记为待分配。抓取失败或内容无法识别时保留原节点。</p>
             </div>
-            <button class="primary-button" data-action="add-subscription">新增订阅</button>
+            <div class="button-row">
+              <button class="primary-button" data-action="update-all-subscriptions">全部更新</button>
+              <button class="ghost-button" data-action="add-subscription">新增订阅</button>
+            </div>
           </div>
           <div class="field-grid">
             ${textField("订阅名称", "temp.subscriptionName", "", "例如 Airport A", "subscriptionNameInput")}
@@ -1050,6 +1058,9 @@
           </div>
         </section>
 
+        ${renderSyncReport()}
+        ${renderPendingNodes()}
+
         <section>
           <div class="data-list">
             ${
@@ -1059,7 +1070,127 @@
             }
           </div>
         </section>
+
+        ${renderSubStoreSection()}
+
+        <section>
+          <div class="section-heading">
+            <div>
+              <h3>订阅代理（可选）</h3>
+              <p>浏览器直接抓取常被订阅服务器的 CORS 拦截（Failed to fetch）。可部署仓库中的 cors-proxy/worker.mjs 到自己的 Cloudflare Workers，再把地址填在这里。代理能看到完整订阅链接和节点内容，请只填写自己部署的代理。Sub-Store 订阅不经过此代理。</p>
+            </div>
+          </div>
+          <div class="field-grid">
+            ${textField("代理地址", "subscriptionProxy", state.subscriptionProxy, "https://sub-proxy.xxx.workers.dev/?key=你的密钥", "", "留空则直接抓取。订阅地址会编码后追加为 url 参数；地址中含 {url} 时替换该占位符。")}
+          </div>
+        </section>
       </div>
+    `;
+  }
+
+  function renderSubStoreSection() {
+    const added = new Set(state.subscriptions.map((sub) => sub.url));
+    return `
+      <section>
+        <div class="section-heading">
+          <div>
+            <h3>Sub-Store</h3>
+            <p>由本机 Sub-Store 抓取和处理各机场订阅，工坊按 sing-box 格式拉取节点，每个订阅对应一个节点文件夹。</p>
+          </div>
+        </div>
+        <div class="field-grid">
+          ${textField("后端地址", "subStoreBackend", state.subStoreBackend, "http://127.0.0.1:3002/你的后端路径", "", "Sub-Store「我的」→ 后端管理里，点当前后端的复制按钮得到的链接可直接粘贴；也可填 http://127.0.0.1:端口/路径前缀（SUB_STORE_FRONTEND_BACKEND_PATH）。Sub-Store 需在 SUB_STORE_CORS_ALLOWED_ORIGINS 中允许当前页面来源，直接打开 index.html 时为 null。")}
+        </div>
+        <div class="button-row" style="margin-top: 12px;">
+          <button class="ghost-button" data-action="load-substore">读取订阅列表</button>
+          ${subStoreCatalog?.some((item) => item.kind === "sub") ? `<button class="primary-button" data-action="add-substore-subs">添加全部单条订阅</button>` : ""}
+        </div>
+        ${subStoreCatalog ? `
+          <div class="data-list" style="margin-top: 12px;">
+            ${subStoreCatalog.length ? subStoreCatalog.map((item, index) => `
+              <div class="data-row">
+                <div>
+                  <div class="row-title">
+                    <span class="badge ${item.kind === "collection" ? "blue" : "green"}">${item.kind === "collection" ? "组合订阅" : "单条订阅"}</span>
+                    <strong>${escapeHtml(item.displayName)}</strong>
+                  </div>
+                  ${item.displayName !== item.name ? `<div class="row-meta"><span>${escapeHtml(item.name)}</span></div>` : ""}
+                </div>
+                <div class="row-actions">
+                  ${added.has(subStoreDownloadUrl(item))
+                    ? `<span class="badge">已添加</span>`
+                    : `<button class="ghost-button" data-action="add-substore-item" data-id="${index}">添加</button>`}
+                </div>
+              </div>
+            `).join("") : emptyState("Sub-Store 中还没有订阅。")}
+          </div>
+        ` : ""}
+      </section>
+    `;
+  }
+
+  function renderSyncReport() {
+    if (!lastSyncReport) return "";
+    const list = (label, tags) => tags.length
+      ? `<details><summary>${label} ${tags.length} 个</summary><div class="row-meta">${tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div></details>`
+      : "";
+    return `
+      <section>
+        <div class="section-heading">
+          <div>
+            <h3>同步结果</h3>
+            <p>${escapeHtml(new Date(lastSyncReport.at).toLocaleString())}：${escapeHtml(syncSummary(lastSyncReport.results))}</p>
+          </div>
+        </div>
+        <div class="data-list">
+          ${lastSyncReport.results.map((result) => result.ok ? `
+            <div class="data-row">
+              <div>
+                <div class="row-title"><strong>${escapeHtml(result.name)}</strong></div>
+                <div class="row-meta"><span>共 ${result.total} 个节点</span><span>新增 ${result.diff.added.length}</span><span>更新 ${result.diff.changed.length}</span><span>删除 ${result.diff.removed.length}</span></div>
+                ${list("连接信息已更新：", result.diff.changed)}
+                ${list("已删除（并已从分流组移除）：", result.diff.removed)}
+              </div>
+            </div>
+            ${result.diff.affectedRules.length ? `<div class="warning-item">${escapeHtml(result.name)}：规则 ${escapeHtml(result.diff.affectedRules.join("、"))} 指向了已删除的节点，请改选出站。</div>` : ""}
+          ` : `<div class="warning-item">${escapeHtml(result.name)} 更新失败：${escapeHtml(result.error)}，已保留原节点。</div>`).join("")}
+        </div>
+      </section>
+    `;
+  }
+
+  function renderPendingNodes() {
+    const nodes = pendingAssignNodes();
+    if (!nodes.length) return "";
+    const groups = state.groups.filter((group) => group.enabled);
+    return `
+      <section>
+        <div class="section-heading">
+          <div>
+            <h3>待分配的新节点（${nodes.length}）</h3>
+            <p>订阅中新出现的节点。勾选后加入分流组，或忽略。勾选了「包含全部节点」的分流组已自动包含它们。</p>
+          </div>
+        </div>
+        <div class="button-row">
+          <button class="ghost-button" data-action="toggle-pending-nodes">全选 / 取消</button>
+          ${selectField("", "temp.pendingGroup", "", groups.map((group) => [group.id, `${group.tag}${group.includeAllNodes ? "（已含全部节点）" : ""}`]), "pendingGroupSelect")}
+          <button class="primary-button" data-action="assign-pending-nodes">加入分流组</button>
+          <button class="ghost-button" data-action="dismiss-pending-nodes">忽略所选</button>
+          <button class="ghost-button" data-action="new-group-for-pending" title="切到分流组页新建，已勾选的节点会预填为成员">新建分流组</button>
+        </div>
+        <div class="data-list" style="margin-top: 12px;">
+          ${nodes.map((node) => `
+            <label class="data-row">
+              <div class="row-title">
+                <input type="checkbox" data-pending-node="${escapeAttr(node.id)}" />
+                <span class="badge blue">${escapeHtml(labelFor(outboundTypes, node.type))}</span>
+                <strong>${escapeHtml(node.tag)}</strong>
+                <span class="row-meta"><span>${escapeHtml(node.folderId ? nodeFolderName(node.folderId) : "未分类")}</span></span>
+              </div>
+            </label>
+          `).join("")}
+        </div>
+      </section>
     `;
   }
 
@@ -1902,6 +2033,7 @@
             <input class="node-select" type="checkbox" data-node-select="${escapeAttr(node.id)}" aria-label="选择 ${escapeAttr(node.tag)}" ${checked ? "checked" : ""} />
             <span class="badge blue">${escapeHtml(labelFor(outboundTypes, node.type))}</span>
             <strong>${escapeHtml(node.tag)}</strong>
+            ${node.pendingAssign ? `<span class="badge amber">待分配</span>` : ""}
           </div>
           <div class="row-meta">${detail.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>
         </div>
@@ -1920,11 +2052,11 @@
       <article class="data-row" data-id="${escapeAttr(sub.id)}">
         <div>
           <div class="row-title">
-            <span class="badge green">URL</span>
+            <span class="badge green">${sub.source === "substore" ? "Sub-Store" : "URL"}</span>
             <strong>${escapeHtml(sub.name || "未命名订阅")}</strong>
           </div>
           <div class="row-meta">
-            <span>${escapeHtml(shorten(sub.url, 84))}</span>
+            <span>${escapeHtml(sub.source === "substore" ? "通过本机 Sub-Store 拉取（sing-box 格式）" : shorten(sub.url, 84))}</span>
             ${created ? `<span>${escapeHtml(created)}</span>` : ""}
           </div>
         </div>
@@ -2122,6 +2254,14 @@
       "fetch-subscription": fetchSubscriptionFromInputs,
       "fetch-subscription-id": () => fetchSubscriptionById(id),
       "copy-subscription": () => copySubscriptionUrl(id),
+      "update-all-subscriptions": updateAllSubscriptions,
+      "load-substore": loadSubStoreCatalog,
+      "add-substore-item": () => subStoreCatalog?.[Number(id)] && addSubStoreSubscriptions([subStoreCatalog[Number(id)]]),
+      "add-substore-subs": () => addSubStoreSubscriptions((subStoreCatalog || []).filter((item) => item.kind === "sub")),
+      "assign-pending-nodes": assignPendingNodes,
+      "dismiss-pending-nodes": dismissPendingNodes,
+      "toggle-pending-nodes": togglePendingNodes,
+      "new-group-for-pending": newGroupForPendingNodes,
       "delete-subscription": () => deleteById("subscriptions", id),
       "open-group-dialog": () => openGroupDialog(),
       "edit-group": () => openGroupDialog(id),
@@ -3959,9 +4099,9 @@
     };
   }
 
-  function openGroupDialog(id) {
+  function openGroupDialog(id, overrides) {
     currentGroupId = id || null;
-    const group = id ? state.groups.find((item) => item.id === id) : createGroup();
+    const group = id ? state.groups.find((item) => item.id === id) : { ...createGroup(), ...overrides };
     els.groupDialogTitle.textContent = id ? "编辑分流组" : "新增分流组";
     renderGroupForm(group);
     els.groupDialog.showModal();
@@ -4089,6 +4229,8 @@
       tolerance: Number(valueOf("groupTolerance")) || 50,
       interruptExistConnections: checkedOf("groupInterrupt"),
     };
+
+    for (const node of state.nodes) if (group.members.includes(node.tag)) delete node.pendingAssign;
 
     if (currentGroupId) {
       const index = state.groups.findIndex((item) => item.id === currentGroupId);
@@ -4329,36 +4471,59 @@
   function importText(text, source, subscription = null) {
     const parsed = parseImportText(text, source);
     if (subscription && !parsed.nodes.length) throw new Error("订阅中没有可识别的节点，已保留原文件夹内容");
-    const folder = subscription
-      ? state.nodeFolders.find((item) => item.id === subscription.folderId) || normalizeNodeFolder({ name: subscription.name })
-      : null;
+    const folder = subscription ? subscriptionFolder(subscription) : null;
     const previousNodes = folder ? state.nodes.filter((node) => node.folderId === folder.id) : [];
     const remainingNodes = folder ? state.nodes.filter((node) => node.folderId !== folder.id) : state.nodes;
     const usedTags = new Set(remainingNodes.map((node) => node.tag));
     const importedTagMap = new Map();
+    const previousByNode = new Map();
 
     for (const node of parsed.nodes) {
       node.id = uid("node");
       const originalTag = node.tag || `${node.type}-${usedTags.size + 1}`;
-      const previous = previousNodes.find((item) => item.subscriptionTag === originalTag && !usedTags.has(item.tag));
+      // Nodes pasted in by hand have no subscriptionTag; match them by their (sanitized) name instead.
+      const previous = previousNodes.find((item) => !usedTags.has(item.tag)
+        && (item.subscriptionTag ? item.subscriptionTag === originalTag : item.tag === sanitizeTag(originalTag)));
       node.tag = uniqueTagFromSet(previous?.tag || originalTag, usedTags);
       if (subscription) {
         node.subscriptionTag = originalTag;
         node.folderId = folder.id;
-        if (previous) node.id = previous.id;
+        if (previous) {
+          node.id = previous.id;
+          previousByNode.set(node, previous);
+        }
       }
       usedTags.add(node.tag);
       importedTagMap.set(originalTag, node.tag);
     }
 
     const importedNodes = [];
+    const diff = { added: [], changed: [], removed: [], affectedRules: [] };
     for (const node of parsed.nodes) {
       if (node.detour && importedTagMap.has(node.detour)) {
         node.detour = importedTagMap.get(node.detour);
       }
       node.source = source || node.source || "import";
-      importedNodes.push(normalizeNode(node));
+      const previous = previousByNode.get(node);
+      if (previous) {
+        // Chaining and per-node DNS settings are workshop-side choices; keep them across refreshes.
+        for (const field of NODE_LOCAL_FIELDS) if (previous[field]) node[field] = previous[field];
+        if (previous.pendingAssign) node.pendingAssign = true;
+      } else if (subscription) {
+        node.pendingAssign = true;
+      }
+      const normalized = normalizeNode(node);
+      if (subscription) {
+        if (!previous) diff.added.push(normalized.tag);
+        else if (nodeConnectionSignature(previous) !== nodeConnectionSignature(normalized)) diff.changed.push(normalized.tag);
+      }
+      importedNodes.push(normalized);
     }
+    const importedIds = new Set(importedNodes.map((node) => node.id));
+    diff.removed = previousNodes.filter((node) => !importedIds.has(node.id)).map((node) => node.tag);
+    diff.affectedRules = state.rules
+      .filter((rule) => rule.action === "route" && diff.removed.includes(rule.outbound))
+      .map((rule) => rule.name || rule.conditionValue || rule.outbound);
 
     if (folder) {
       folder.name = subscription.name;
@@ -4377,7 +4542,24 @@
       }
     }
 
-    return { added: importedNodes.length };
+    return { added: importedNodes.length, diff };
+  }
+
+  function subscriptionFolder(subscription) {
+    const own = state.nodeFolders.find((item) => item.id === subscription.folderId);
+    if (own) return own;
+    // First pull: take over a same-name folder no other subscription owns (e.g. nodes pasted in earlier)
+    // instead of creating a duplicate.
+    const owned = new Set(state.subscriptions.filter((sub) => sub !== subscription).map((sub) => sub.folderId));
+    const name = String(subscription.name || "").trim();
+    return state.nodeFolders.find((item) => item.name.trim() === name && !owned.has(item.id)) || normalizeNodeFolder({ name: subscription.name });
+  }
+
+  // Compare what a node generates, minus its tag and workshop-side fields.
+  function nodeConnectionSignature(node) {
+    const outbound = nodeToOutbound(normalizeNode({ ...node, detour: "", domainStrategy: "", domainResolver: "" })) || {};
+    const { tag, ...rest } = outbound;
+    return JSON.stringify(rest);
   }
 
   function parseImportText(text, source) {
@@ -5032,30 +5214,208 @@
 
   const fetchingSubscriptions = new Set();
 
-  async function fetchSubscription(sub) {
+  function subscriptionFetchUrl(url) {
+    const proxy = String(state.subscriptionProxy || "").trim();
+    if (!proxy) return url;
+    const encoded = encodeURIComponent(url);
+    if (proxy.includes("{url}")) return proxy.split("{url}").join(encoded);
+    const separator = !proxy.includes("?") ? "?" : /[?&]$/.test(proxy) ? "" : "&";
+    return `${proxy}${separator}url=${encoded}`;
+  }
+
+  // Fetch one subscription and merge it into its folder. Never throws.
+  async function refreshSubscription(sub) {
+    const result = { name: sub.name || "订阅", ok: false, error: "", total: 0, diff: null };
     if (fetchingSubscriptions.has(sub.id)) {
-      showToast("该订阅正在抓取，请稍候");
-      return;
+      result.error = "正在抓取中";
+      return result;
     }
     fetchingSubscriptions.add(sub.id);
+    // Sub-Store runs locally, so a remote CORS proxy could not reach it anyway.
+    const proxied = sub.source !== "substore" && Boolean(String(state.subscriptionProxy || "").trim());
     try {
-      showToast("正在抓取订阅");
-      const response = await fetch(sub.url, {
-        headers: {
-          Accept: "text/plain, application/json;q=0.9, */*;q=0.8",
-        },
-      });
-      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      let response;
+      try {
+        response = await fetch(proxied ? subscriptionFetchUrl(sub.url) : sub.url, {
+          headers: {
+            Accept: "text/plain, application/json;q=0.9, */*;q=0.8",
+          },
+        });
+      } catch (error) {
+        throw new Error(sub.source === "substore"
+          ? `无法连接 Sub-Store（${error.message}），请确认容器在运行且 SUB_STORE_CORS_ALLOWED_ORIGINS 包含当前页面来源`
+          : proxied
+            ? `无法连接订阅代理（${error.message}），请检查代理地址与 ALLOWED_ORIGINS`
+            : `${error.message}，多半是订阅服务器不允许浏览器跨域（CORS），可配置自建订阅代理`);
+      }
+      if (!response.ok) {
+        const detail = proxied || sub.source === "substore" ? (await response.text().catch(() => "")).trim().slice(0, 120) : "";
+        throw new Error(`${response.status} ${response.statusText}${detail ? ` ${detail}` : ""}`.trim());
+      }
       const text = await response.text();
-      if (!state.subscriptions.includes(sub)) return;
-      const result = importText(text, sub.url, sub);
-      render();
-      showToast(`订阅抓取完成，已更新「${sub.name}」文件夹，共 ${result.added} 个节点`);
+      if (!state.subscriptions.includes(sub)) throw new Error("订阅已被删除");
+      const imported = importText(text, sub.source === "substore" ? `Sub-Store/${sub.name}` : sub.url, sub);
+      Object.assign(result, { ok: true, total: imported.added, diff: imported.diff });
     } catch (error) {
-      showToast(`抓取失败：${error.message}。可复制订阅内容后粘贴导入。`);
+      result.error = error.message;
     } finally {
       fetchingSubscriptions.delete(sub.id);
     }
+    return result;
+  }
+
+  function syncSummary(results) {
+    const ok = results.filter((item) => item.ok);
+    const count = (key) => ok.reduce((sum, item) => sum + item.diff[key].length, 0);
+    const parts = [`新增 ${count("added")}`, `更新 ${count("changed")}`, `删除 ${count("removed")}`];
+    const failed = results.length - ok.length;
+    return `${parts.join("，")}${failed ? `，${failed} 个失败` : ""}${count("added") ? "；新节点请在订阅页分配到分流组" : ""}`;
+  }
+
+  async function fetchSubscription(sub) {
+    showToast(sub.source === "substore" ? "正在从 Sub-Store 拉取" : state.subscriptionProxy?.trim() ? "正在通过订阅代理抓取" : "正在抓取订阅");
+    const result = await refreshSubscription(sub);
+    if (!result.ok) {
+      if (result.error === "正在抓取中") showToast("该订阅正在抓取，请稍候");
+      else showToast(`抓取失败：${result.error}。可复制订阅内容后粘贴导入。`);
+      return;
+    }
+    lastSyncReport = { at: new Date().toISOString(), results: [result] };
+    render();
+    showToast(`「${sub.name}」已更新，共 ${result.total} 个节点：${syncSummary([result])}`);
+  }
+
+  async function updateAllSubscriptions() {
+    if (!state.subscriptions.length) {
+      showToast("还没有订阅");
+      return;
+    }
+    showToast(`正在更新 ${state.subscriptions.length} 个订阅`);
+    const results = [];
+    for (const sub of [...state.subscriptions]) results.push(await refreshSubscription(sub));
+    lastSyncReport = { at: new Date().toISOString(), results };
+    render();
+    showToast(`订阅更新完成：${syncSummary(results)}`);
+  }
+
+  function subStoreBase() {
+    let value = String(state.subStoreBackend || "").trim();
+    // Sub-Store's "copy" button gives the frontend link http://host/?api=<encoded backend>.
+    try {
+      const api = new URL(value).searchParams.get("api");
+      if (api) value = api.trim();
+    } catch (error) {
+      // Not a full URL; use it as typed.
+    }
+    return value.replace(/\/+$/, "");
+  }
+
+  function subStoreDownloadUrl(item) {
+    return `${subStoreBase()}/download/${item.kind === "collection" ? "collection/" : ""}${encodeURIComponent(item.name)}/sing-box`;
+  }
+
+  async function loadSubStoreCatalog() {
+    const base = subStoreBase();
+    if (!base) {
+      showToast("请先填写 Sub-Store 后端地址");
+      return;
+    }
+    const read = async (path) => {
+      const response = await fetch(`${base}${path}`);
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
+      const body = await response.json();
+      return Array.isArray(body?.data) ? body.data : [];
+    };
+    try {
+      const [subs, collections] = await Promise.all([read("/api/subs"), read("/api/collections")]);
+      const toItem = (kind) => (item) => ({ kind, name: item.name, displayName: item.displayName || item["display-name"] || item.name });
+      subStoreCatalog = [...subs.map(toItem("sub")), ...collections.map(toItem("collection"))].filter((item) => item.name);
+      render();
+      showToast(`读取到 ${subs.length} 个单条订阅、${collections.length} 个组合订阅`);
+    } catch (error) {
+      showToast(`读取 Sub-Store 失败：${error.message}。请确认后端地址包含路径前缀，且 SUB_STORE_CORS_ALLOWED_ORIGINS 包含当前页面来源（直接打开 index.html 时为 null）`);
+    }
+  }
+
+  function addSubStoreSubscriptions(items) {
+    let added = 0;
+    const converted = [];
+    for (const item of items) {
+      const url = subStoreDownloadUrl(item);
+      if (state.subscriptions.some((sub) => sub.url === url)) continue;
+      // A same-name direct subscription is the one Sub-Store now fetches for us: switch it over so it keeps its folder.
+      const direct = state.subscriptions.find((sub) => sub.source !== "substore" && sub.name.trim() === String(item.displayName || "").trim());
+      if (direct) {
+        Object.assign(direct, { url, source: "substore" });
+        converted.push(direct.name);
+        continue;
+      }
+      state.subscriptions.push({ id: uid("sub"), name: item.displayName, url, source: "substore", createdAt: new Date().toISOString() });
+      added += 1;
+    }
+    render();
+    const parts = [
+      added ? `已添加 ${added} 个 Sub-Store 订阅` : "",
+      converted.length ? `已将同名订阅「${converted.join("」「")}」改为从 Sub-Store 拉取（沿用原文件夹）` : "",
+    ].filter(Boolean);
+    showToast(parts.length ? `${parts.join("；")}，点「全部更新」拉取节点` : "这些订阅已经添加过了");
+  }
+
+  function pendingAssignNodes() {
+    return state.nodes.filter((node) => node.pendingAssign);
+  }
+
+  function checkedPendingNodeIds() {
+    return Array.from(document.querySelectorAll("[data-pending-node]:checked")).map((input) => input.dataset.pendingNode);
+  }
+
+  // Switch to the groups page and open a new group, pre-filled with the ticked pending nodes.
+  function newGroupForPendingNodes() {
+    const ids = new Set(checkedPendingNodeIds());
+    const members = state.nodes.filter((node) => ids.has(node.id)).map((node) => node.tag);
+    state.ui.currentView = "groups";
+    render();
+    if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
+    openGroupDialog(null, members.length ? { members } : undefined);
+  }
+
+  function assignNodesToGroup(ids, groupId) {
+    const idSet = new Set(ids);
+    const group = state.groups.find((item) => item.id === groupId);
+    if (!group) return 0;
+    const nodes = state.nodes.filter((node) => idSet.has(node.id));
+    group.members = unique([...group.members, ...nodes.map((node) => node.tag)]);
+    for (const node of nodes) delete node.pendingAssign;
+    return nodes.length;
+  }
+
+  function assignPendingNodes() {
+    const ids = checkedPendingNodeIds();
+    const group = state.groups.find((item) => item.id === valueOf("pendingGroupSelect"));
+    if (!ids.length || !group) {
+      showToast(ids.length ? "请选择分流组" : "请先勾选节点");
+      return;
+    }
+    const count = assignNodesToGroup(ids, group.id);
+    render();
+    showToast(`已把 ${count} 个节点加入 ${group.tag}`);
+  }
+
+  function dismissPendingNodes() {
+    const ids = new Set(checkedPendingNodeIds());
+    if (!ids.size) {
+      showToast("请先勾选节点");
+      return;
+    }
+    for (const node of state.nodes) if (ids.has(node.id)) delete node.pendingAssign;
+    render();
+    showToast(`已忽略 ${ids.size} 个节点`);
+  }
+
+  function togglePendingNodes() {
+    const inputs = Array.from(document.querySelectorAll("[data-pending-node]"));
+    const next = inputs.some((input) => !input.checked);
+    for (const input of inputs) input.checked = next;
   }
 
   function copySubscriptionUrl(id) {
@@ -6409,6 +6769,8 @@
       nodes: Array.isArray(next.nodes) ? next.nodes.map(normalizeNode) : [],
       nodeFolders: Array.isArray(next.nodeFolders) ? next.nodeFolders.map(normalizeNodeFolder) : [],
       subscriptions: Array.isArray(next.subscriptions) ? next.subscriptions : [],
+      subscriptionProxy: typeof next.subscriptionProxy === "string" ? next.subscriptionProxy : "",
+      subStoreBackend: typeof next.subStoreBackend === "string" ? next.subStoreBackend : "",
       savedConfigs: Array.isArray(next.savedConfigs) ? next.savedConfigs.map(normalizeSavedConfig).filter(Boolean) : [],
       savedTemplates: Array.isArray(next.savedTemplates) ? next.savedTemplates.map(normalizeSavedTemplate).filter(Boolean) : [],
       savedDnsPresets: Array.isArray(next.savedDnsPresets) ? next.savedDnsPresets.map((item) => normalizeDnsPreset(item)).filter(Boolean) : [],
@@ -6953,6 +7315,14 @@
       importText,
       fetchSubscriptionFromInputs,
       fetchSubscriptionById,
+      subscriptionFetchUrl,
+      normalizeState,
+      updateAllSubscriptions,
+      loadSubStoreCatalog,
+      addSubStoreSubscriptions,
+      assignNodesToGroup,
+      getLastSyncReport: () => clone(lastSyncReport),
+      getSubStoreCatalog: () => clone(subStoreCatalog),
       buildConfig,
       parseMihomoYaml,
       applyDnsPreset,
@@ -6984,6 +7354,24 @@
       },
       getState() {
         return clone(state);
+      },
+      setSubscriptionProxy(value) {
+        state.subscriptionProxy = value;
+      },
+      setSubStoreBackend(value) {
+        state.subStoreBackend = value;
+      },
+      deleteSubscription(id) {
+        deleteById("subscriptions", id);
+      },
+      addNodeFolder(name) {
+        const folder = normalizeNodeFolder({ name });
+        state.nodeFolders.push(folder);
+        return folder.id;
+      },
+      updateNode(id, values) {
+        const node = state.nodes.find((item) => item.id === id);
+        if (node) Object.assign(node, values);
       },
       updateSettings(values) {
         state.settings = { ...state.settings, ...values };

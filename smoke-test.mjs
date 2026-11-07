@@ -823,6 +823,228 @@ if (reloadedState.nodeFolders.length !== subscriptionState.nodeFolders.length + 
   throw new Error("Expected persisted subscription folder association to survive reload and isolate refreshes");
 }
 
+// Optional self-hosted subscription proxy wraps the subscription URL.
+const proxyTarget = "https://example.com/sub?token=a&b=1";
+const proxyCases = [
+  ["", proxyTarget],
+  ["https://proxy.example/", `https://proxy.example/?url=${encodeURIComponent(proxyTarget)}`],
+  ["https://proxy.example/?key=k", `https://proxy.example/?key=k&url=${encodeURIComponent(proxyTarget)}`],
+  ["https://proxy.example/?key=k&", `https://proxy.example/?key=k&url=${encodeURIComponent(proxyTarget)}`],
+  ["https://proxy.example/raw/{url}", `https://proxy.example/raw/${encodeURIComponent(proxyTarget)}`],
+];
+for (const [proxy, expected] of proxyCases) {
+  reloadedApi.setSubscriptionProxy(proxy);
+  if (reloadedApi.subscriptionFetchUrl(proxyTarget) !== expected) throw new Error(`Unexpected proxied subscription URL for "${proxy}"`);
+}
+reloadedApi.setSubscriptionProxy("https://proxy.example/?key=k");
+let proxiedFetchUrl = "";
+context.fetch = async (url) => {
+  proxiedFetchUrl = url;
+  return { ok: true, text: async () => "trojan://pass@proxied.example:443#Sub-One" };
+};
+await reloadedApi.fetchSubscriptionById(subscription.id);
+if (proxiedFetchUrl !== `https://proxy.example/?key=k&url=${encodeURIComponent(subscription.url)}` ||
+    !reloadedApi.getState().nodes.some((node) => node.server === "proxied.example")) {
+  throw new Error("Expected subscription fetch to go through the configured proxy");
+}
+if (reloadedApi.normalizeState({ subscriptionProxy: 42 }).subscriptionProxy !== "") throw new Error("Expected invalid subscriptionProxy to normalize to empty");
+reloadedApi.setSubscriptionProxy("");
+
+// Sub-Store sync: list subscriptions, pull sing-box JSON, diff by node name, keep local settings.
+{
+  const base = "http://127.0.0.1:3002/secret-path";
+  // The address copied from Sub-Store's backend page is a frontend link carrying ?api=<backend>.
+  reloadedApi.setSubStoreBackend(`http://127.0.0.1:3002/?api=${encodeURIComponent(base)}`);
+  reloadedApi.setSubscriptionProxy("https://proxy.example/?key=k");
+  context.fetch = async (url) => ({
+    ok: true,
+    json: async () => ({ data: url.endsWith("/api/subs") ? [{ name: "airport-a", displayName: "机场 A" }] : [{ name: "all nodes" }] }),
+  });
+  await reloadedApi.loadSubStoreCatalog();
+  const catalog = reloadedApi.getSubStoreCatalog();
+  if (JSON.stringify(catalog) !== JSON.stringify([
+    { kind: "sub", name: "airport-a", displayName: "机场 A" },
+    { kind: "collection", name: "all nodes", displayName: "all nodes" },
+  ])) throw new Error(`Unexpected Sub-Store catalog: ${JSON.stringify(catalog)}`);
+  reloadedApi.addSubStoreSubscriptions(catalog);
+  reloadedApi.setSubStoreBackend(`${base}/`);
+  reloadedApi.addSubStoreSubscriptions(catalog);
+  const subStoreSubs = reloadedApi.getState().subscriptions.filter((sub) => sub.source === "substore");
+  if (JSON.stringify(subStoreSubs.map((sub) => sub.url)) !== JSON.stringify([`${base}/download/airport-a/sing-box`, `${base}/download/collection/all%20nodes/sing-box`])) {
+    throw new Error("Expected Sub-Store subscriptions to use sing-box download URLs once each");
+  }
+  const airportSub = subStoreSubs[0];
+  // Leave only the Sub-Store subscription for update-all.
+  const otherSubs = reloadedApi.getState().subscriptions.filter((sub) => sub.id !== airportSub.id);
+  for (const sub of otherSubs) reloadedApi.deleteSubscription(sub.id);
+  if (reloadedApi.getState().subscriptions.length !== 1) throw new Error("Expected only the Sub-Store subscription to remain");
+
+  const trojan = (tag, server) => ({ type: "trojan", tag, server, server_port: 443, password: "p", tls: { enabled: true, server_name: server } });
+  let outbounds = [trojan("HK 01", "hk1.example"), trojan("HK 02", "hk2.example"), trojan("US 01", "us1.example")];
+  const fetchedUrls = [];
+  context.fetch = async (url) => {
+    fetchedUrls.push(url);
+    return { ok: true, text: async () => JSON.stringify({ outbounds }) };
+  };
+  await reloadedApi.fetchSubscriptionById(airportSub.id);
+  if (fetchedUrls[0] !== airportSub.url) throw new Error("Expected Sub-Store fetches to bypass the subscription proxy");
+  let report = reloadedApi.getLastSyncReport().results[0];
+  let folderNodes = () => reloadedApi.getState().nodes.filter((node) => node.source === "Sub-Store/机场 A");
+  if (!report.ok || JSON.stringify(report.diff.added) !== '["HK-01","HK-02","US-01"]' || folderNodes().some((node) => !node.pendingAssign)) {
+    throw new Error(`Expected first Sub-Store pull to add pending nodes: ${JSON.stringify(report)}`);
+  }
+
+  const groups = reloadedApi.getState().groups;
+  reloadedApi.replaceGroups([...groups, { tag: "HK", type: "selector", members: [] }]);
+  const hkGroup = reloadedApi.getState().groups.find((group) => group.tag === "HK");
+  const hk1 = folderNodes().find((node) => node.tag === "HK-01");
+  const hk2 = folderNodes().find((node) => node.tag === "HK-02");
+  if (reloadedApi.assignNodesToGroup([hk1.id, hk2.id], hkGroup.id) !== 2) throw new Error("Expected two nodes assigned");
+  reloadedApi.updateNode(hk1.id, { detour: "HK-02", domainStrategy: "ipv4_only" });
+
+  // Second pull: HK 01 changes server, HK 02 unchanged, US 01 removed, JP 01 added.
+  outbounds = [trojan("HK 01", "hk1-new.example"), trojan("HK 02", "hk2.example"), trojan("JP 01", "jp1.example")];
+  await reloadedApi.updateAllSubscriptions();
+  report = reloadedApi.getLastSyncReport().results.find((item) => item.name === "机场 A");
+  if (JSON.stringify(report.diff) !== JSON.stringify({ added: ["JP-01"], changed: ["HK-01"], removed: ["US-01"], affectedRules: [] })) {
+    throw new Error(`Unexpected Sub-Store diff: ${JSON.stringify(report.diff)}`);
+  }
+  const after = reloadedApi.getState();
+  const hk1After = after.nodes.find((node) => node.id === hk1.id);
+  if (hk1After?.server !== "hk1-new.example" || hk1After.pendingAssign) throw new Error("Expected changed node to update in place and stay assigned");
+  if (hk1After.detour !== "HK-02" || hk1After.domainStrategy !== "ipv4_only") {
+    throw new Error("Expected refresh to keep workshop-side node settings");
+  }
+  if (JSON.stringify(after.groups.find((group) => group.tag === "HK").members) !== '["HK-01","HK-02"]') throw new Error("Expected group membership to survive refresh");
+  if (after.nodes.some((node) => node.tag === "US-01") || !after.nodes.find((node) => node.tag === "JP-01")?.pendingAssign) {
+    throw new Error("Expected removed node deleted and new node pending");
+  }
+
+  // A failed pull reports the error and keeps the folder untouched.
+  const beforeFailure = JSON.stringify(reloadedApi.getState());
+  context.fetch = async () => { throw new TypeError("Failed to fetch"); };
+  await reloadedApi.updateAllSubscriptions();
+  report = reloadedApi.getLastSyncReport().results.find((item) => item.name === "机场 A");
+  if (report.ok || !report.error.includes("Sub-Store") || JSON.stringify(reloadedApi.getState()) !== beforeFailure) {
+    throw new Error("Expected failed Sub-Store pull to report and keep nodes");
+  }
+  reloadedApi.updateNode(hk1.id, { detour: "", domainStrategy: "" });
+  reloadedApi.setSubscriptionProxy("");
+
+  // First Sub-Store pull adopts a same-name folder of hand-pasted nodes and matches them by name.
+  const trojanB = (tag, server) => ({ type: "trojan", tag, server, server_port: 443, password: "p", tls: { enabled: true, server_name: server } });
+  reloadedApi.importText(JSON.stringify({ outbounds: [trojanB("B 01", "b1.example"), trojanB("B 02", "b2.example")] }), "paste");
+  const manualFolderId = reloadedApi.addNodeFolder("机场 B");
+  const manualB1 = reloadedApi.getState().nodes.find((node) => node.tag === "B-01");
+  const manualB2 = reloadedApi.getState().nodes.find((node) => node.tag === "B-02");
+  if (!manualB1 || !manualB2 || manualB1.subscriptionTag) throw new Error("Expected hand-pasted nodes without subscriptionTag");
+  reloadedApi.updateNode(manualB1.id, { folderId: manualFolderId });
+  reloadedApi.updateNode(manualB2.id, { folderId: manualFolderId });
+  reloadedApi.replaceGroups(reloadedApi.getState().groups.map((group) => group.tag === "HK" ? { ...group, members: [...group.members, "B-01"] } : group));
+  reloadedApi.addSubStoreSubscriptions([{ kind: "sub", name: "airport-b", displayName: "机场 B" }]);
+  const subB = reloadedApi.getState().subscriptions.find((sub) => sub.name === "机场 B");
+  context.fetch = async () => ({ ok: true, text: async () => JSON.stringify({ outbounds: [trojanB("B 01", "b1-new.example"), trojanB("B 03", "b3.example")] }) });
+  await reloadedApi.fetchSubscriptionById(subB.id);
+  report = reloadedApi.getLastSyncReport().results[0];
+  const stateB = reloadedApi.getState();
+  if (stateB.nodeFolders.filter((folder) => folder.name === "机场 B").length !== 1) throw new Error("Expected Sub-Store pull to reuse the same-name folder");
+  if (stateB.subscriptions.find((sub) => sub.id === subB.id).folderId !== manualFolderId) throw new Error("Expected subscription to own the adopted folder");
+  if (JSON.stringify(report.diff) !== JSON.stringify({ added: ["B-03"], changed: ["B-01"], removed: ["B-02"], affectedRules: [] })) {
+    throw new Error(`Unexpected adopted-folder diff: ${JSON.stringify(report.diff)}`);
+  }
+  const b1After = stateB.nodes.find((node) => node.id === manualB1.id);
+  if (b1After?.server !== "b1-new.example" || b1After.pendingAssign || b1After.subscriptionTag !== "B 01") {
+    throw new Error("Expected hand-pasted node to be updated in place and linked to the subscription");
+  }
+  if (!stateB.groups.find((group) => group.tag === "HK").members.includes("B-01")) throw new Error("Expected adopted node to keep group membership");
+  reloadedApi.deleteSubscription(subB.id);
+  reloadedApi.deleteSelectedNodes(stateB.nodes.filter((node) => node.folderId === manualFolderId).map((node) => node.id));
+
+  // Adding a Sub-Store subscription named like a direct one switches that one over and keeps its folder.
+  context.fetch = async () => ({ ok: true, text: async () => "trojan://p@c1.example:443#C 01" });
+  documentStub.getElementById("subscriptionNameInput").value = "机场 C";
+  documentStub.getElementById("subscriptionUrlInput").value = "https://example.com/airport-c";
+  await reloadedApi.fetchSubscriptionFromInputs();
+  const directC = reloadedApi.getState().subscriptions.find((sub) => sub.url === "https://example.com/airport-c");
+  const subCount = reloadedApi.getState().subscriptions.length;
+  reloadedApi.addSubStoreSubscriptions([{ kind: "sub", name: "airport-c", displayName: "机场 C" }]);
+  const convertedC = reloadedApi.getState().subscriptions.find((sub) => sub.id === directC.id);
+  if (reloadedApi.getState().subscriptions.length !== subCount || convertedC.source !== "substore" ||
+      convertedC.url !== `${base}/download/airport-c/sing-box` || convertedC.folderId !== directC.folderId) {
+    throw new Error("Expected same-name direct subscription to switch to Sub-Store in place");
+  }
+  context.fetch = async () => ({ ok: true, text: async () => JSON.stringify({ outbounds: [trojanB("C 01", "c1-new.example")] }) });
+  await reloadedApi.fetchSubscriptionById(directC.id);
+  report = reloadedApi.getLastSyncReport().results[0];
+  if (JSON.stringify(report.diff) !== JSON.stringify({ added: [], changed: ["C-01"], removed: [], affectedRules: [] }) ||
+      reloadedApi.getState().nodeFolders.filter((folder) => folder.name === "机场 C").length !== 1) {
+    throw new Error(`Expected converted subscription to update its existing folder: ${JSON.stringify(report.diff)}`);
+  }
+  const folderC = convertedC.folderId;
+  reloadedApi.deleteSubscription(directC.id);
+  reloadedApi.deleteSelectedNodes(reloadedApi.getState().nodes.filter((node) => node.folderId === folderC).map((node) => node.id));
+}
+
+// Starting on the subscriptions tab must not touch state declared later in app.js.
+{
+  const key = "singbox-webconfig-state-v1";
+  const saved = localStore.get(key);
+  const parsed = JSON.parse(saved);
+  localStore.set(key, JSON.stringify({ ...parsed, ui: { ...parsed.ui, currentView: "subscriptions" } }));
+  vm.runInNewContext(source, context, { filename: "app.js" });
+  const subscriptionsPanel = panels.find((panel) => panel.dataset.panel === "subscriptions");
+  if (!String(subscriptionsPanel?.innerHTML || "").includes("Sub-Store")) throw new Error("Expected subscriptions tab to render on startup");
+  localStore.set(key, saved);
+}
+
+// The Cloudflare Worker proxy enforces key/origin/host checks and adds CORS headers.
+{
+  const { default: worker } = await import("./cors-proxy/worker.mjs");
+  const originalFetch = globalThis.fetch;
+  let upstreamRequest = null;
+  globalThis.fetch = async (url, init) => {
+    upstreamRequest = { url, init };
+    return new Response("vless-body", { status: 200, headers: { "Content-Type": "text/plain", "Subscription-Userinfo": "upload=1", "Set-Cookie": "x=1" } });
+  };
+  try {
+    const env = { ACCESS_KEY: "secret", ALLOWED_ORIGINS: "null,https://ui.example", ALLOWED_HOSTS: "airport.example" };
+    const call = (query, origin = "null", method = "GET") =>
+      worker.fetch(new Request(`https://proxy.example/?${query}`, { method, headers: { Origin: origin, "User-Agent": "Browser/1" } }), env);
+    const target = encodeURIComponent("https://sub.airport.example/api?token=t");
+
+    const ok = await call(`key=secret&url=${target}&ua=clash.meta`);
+    if (ok.status !== 200 || (await ok.text()) !== "vless-body" ||
+        ok.headers.get("Access-Control-Allow-Origin") !== "null" ||
+        ok.headers.get("Subscription-Userinfo") !== "upload=1" || ok.headers.get("Set-Cookie") ||
+        upstreamRequest.url !== "https://sub.airport.example/api?token=t" ||
+        upstreamRequest.init.headers["User-Agent"] !== "clash.meta") {
+      throw new Error("Expected worker to proxy allowed subscription requests with CORS headers");
+    }
+    upstreamRequest = null;
+    const statuses = [
+      (await call(`key=wrong&url=${target}`)).status,
+      (await call(`key=secret&url=${target}`, "https://evil.example")).status,
+      (await call(`key=secret&url=${encodeURIComponent("https://evil.example/sub")}`)).status,
+      (await call(`key=secret&url=${encodeURIComponent("file:///etc/passwd")}`)).status,
+      (await call("key=secret")).status,
+      (await call(`key=secret&url=${target}`, "null", "POST")).status,
+    ];
+    if (JSON.stringify(statuses) !== JSON.stringify([401, 403, 403, 400, 400, 405]) || upstreamRequest) {
+      throw new Error(`Expected worker to reject disallowed requests, got ${statuses.join(",")}`);
+    }
+    const preflight = await call("", "https://ui.example", "OPTIONS");
+    if (preflight.status !== 204 || preflight.headers.get("Access-Control-Allow-Origin") !== "https://ui.example") {
+      throw new Error("Expected worker to answer CORS preflight for allowed origins");
+    }
+    const open = await worker.fetch(new Request(`https://proxy.example/?url=${target}`, { headers: { "User-Agent": "Browser/1" } }), {});
+    if (open.status !== 200 || open.headers.get("Access-Control-Allow-Origin") !== "*" || upstreamRequest.init.headers["User-Agent"] !== "Browser/1") {
+      throw new Error("Expected worker without env restrictions to allow any origin and forward the browser User-Agent");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
 reloadedApi.importText([
   "vless://44444444-4444-4444-4444-444444444444@reality.example.com:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=firefox&pbk=Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw&sid=6ba85179e30d4fc2&spx=%2F&type=tcp#Reality Link",
   "vless://66666666-6666-6666-6666-666666666666@udp443.example.com:443?flow=xtls-rprx-vision-udp443&security=reality&sni=www.apple.com&pbk=Key443#Reality UDP443",

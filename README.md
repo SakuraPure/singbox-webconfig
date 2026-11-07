@@ -7,7 +7,7 @@
 - 导入和自定义节点：支持手动添加，也支持粘贴/文件导入 `ss://`、`vmess://`、`vless://`、`trojan://`、`hysteria2://`、`tuic://`、`anytls://`、`socks://`、`http://` 等常见分享链接。
 - mihomo/Clash 订阅转换：支持从 YAML `proxies:` 列表提取 ss、vmess、vless、trojan、hysteria2、tuic、anytls、socks5、http 节点并写入 sing-box 节点。
 - 链式代理：节点可选择上游出站，生成 sing-box 1.14 outbound `detour`，mihomo 的 `dialer-proxy` 会自动转换。
-- 订阅链接管理：保存订阅 URL，可尝试浏览器直接抓取；如果返回 base64、分享链接或 mihomo YAML，会自动转换并存入该订阅同名的节点文件夹。再次抓取会覆盖对应文件夹的全部节点，抓取失败或未识别到节点时保留原内容。输入 URL 直接抓取也会自动保存订阅，同名的不同订阅各自使用独立文件夹。如果遇到跨域限制，可以复制订阅内容后粘贴导入。
+- 订阅链接管理：保存订阅 URL，可尝试浏览器直接抓取；如果返回 base64、分享链接、mihomo YAML 或 sing-box JSON，会自动转换并存入该订阅同名的节点文件夹。再次抓取时按节点名对比：名称不变的节点原地更新连接信息，保留分流组归属、链式上游、IP 策略和域名解析器；订阅中消失的节点会删除并从分流组移除；新节点标记为「待分配」。抓取失败或未识别到节点时保留原内容。「全部更新」依次刷新所有订阅并汇总新增/更新/删除结果。输入 URL 直接抓取也会自动保存订阅，同名的不同订阅各自使用独立文件夹。如果遇到跨域限制（`Failed to fetch`），可以复制订阅内容后粘贴导入，或配置自建订阅代理、改用 Sub-Store（见下文）。
 - 可视化规则集：支持 remote/local/inline `rule_set`，规则页选择的类型会作为最终配置的唯一类型，不再被其他页面转换。
 - 可视化路由规则：支持规则集、域名后缀、关键词、正则、IP CIDR、私有 IP、IP 版本、端口、协议、进程、Clash 模式、route-options、resolve 和原始 JSON 条件。
 - 自定义分流组：支持 `selector` 和 `urltest`，可包含全部节点或手动选择成员。删除节点（单个、批量或订阅刷新后消失）时会自动从分流组成员、默认选项和其他节点的链式上游中移除；编辑节点改名时这些引用会同步改名。
@@ -74,6 +74,27 @@ node smoke-test.mjs
 - GUI-for-Cores Plugin Hub 的快速配置向导插件
 
 本仓库当前没有后端代理，订阅抓取和规则集中心远程更新会受浏览器 CORS 限制；规则集中心会保留内置索引，也可以通过“导入 JSON”导入 `sing-full.json`。
+
+## Sub-Store 同步
+
+推荐让本机的 [Sub-Store](https://github.com/sub-store-org/Sub-Store) 负责抓取各机场订阅（它在本机网络、可走代理、不受浏览器 CORS 限制），工坊只从 Sub-Store 拉取节点并负责分配：
+
+1. Sub-Store 需允许工坊的页面来源跨域：在 `SUB_STORE_CORS_ALLOWED_ORIGINS` 中加入工坊来源。直接双击 `index.html` 打开时来源为 `null`；通过本地 HTTP 服务打开时填对应地址（如 `http://localhost:8765`）。未列入的来源会被 Sub-Store 返回 403。
+2. 在「订阅」页 Sub-Store 区块填写后端地址：可直接粘贴 Sub-Store「我的」→ 后端管理中复制按钮得到的链接（形如 `http://127.0.0.1:3002/?api=...`，工坊会取出其中的 `api` 参数），也可手填 `http://127.0.0.1:端口/路径前缀`（`SUB_STORE_FRONTEND_BACKEND_PATH`），点「读取订阅列表」。
+3. 选择添加单条订阅或组合订阅。每个订阅以 `/download/<名称>/sing-box`（组合订阅为 `/download/collection/<名称>/sing-box`）的地址保存为工坊订阅，对应一个节点文件夹。首次拉取时，如果已有同名且未被其他订阅占用的文件夹（例如之前手动粘贴导入的节点），会直接接管该文件夹：其中同名节点原地更新并保留分组，不再另建重复文件夹。若已有同名的直连订阅，添加时会把该订阅改为从 Sub-Store 拉取并沿用它的文件夹，而不是新增一条。
+4. 以后点「全部更新」即可同步：名称不变而连接信息变化的节点原地更新；消失的节点删除，指向它们的规则会提示改选出站；新节点出现在「待分配的新节点」中，可勾选后批量加入分流组或忽略。
+
+Sub-Store 订阅不经过下文的订阅代理；后端地址与订阅地址含路径前缀，会保存在本地工坊状态和导出的状态 JSON 中。
+
+## 自建订阅代理
+
+多数订阅服务器不返回 `Access-Control-Allow-Origin`，浏览器会拦截直接抓取。`cors-proxy/worker.mjs` 是一个可部署到自己 Cloudflare Workers 的最小代理：
+
+1. Cloudflare 控制台 → Workers & Pages → 创建 Worker，把 `cors-proxy/worker.mjs` 的内容粘贴进去并部署；或在 `cors-proxy/` 下运行 `npx wrangler deploy worker.mjs --name sub-proxy --compatibility-date 2026-10-01` 部署。
+2. 在 Worker 的 Settings → Variables 中添加 Secret `ACCESS_KEY`（随机长字符串），可选添加 `ALLOWED_ORIGINS`（页面来源，本地直接打开 `index.html` 时为 `null`）、`ALLOWED_HOSTS`（订阅域名白名单）和 `DEFAULT_UA`（转发给订阅服务器的 User-Agent，留空沿用浏览器的）。
+3. 在「订阅」页「订阅代理」填写 `https://sub-proxy.<你的子域>.workers.dev/?key=<ACCESS_KEY>`。抓取时订阅地址会编码后追加为 `url` 参数；地址中写 `{url}` 时改为替换该占位符，便于对接其他代理格式。
+
+代理能看到完整订阅链接和返回的节点信息，请只使用自己部署的代理；如果曾经用过公共 CORS 代理，建议到机场面板重置订阅链接。代理地址（含密钥）保存在本地工坊状态中，导出工坊状态 JSON 时会一并导出，但不会写入已保存配置、模板或 DNS 预设。
 
 ## mihomo 转换范围
 
