@@ -2330,3 +2330,9 @@ body.rule-reordering .data-row.rule-row[data-sortable-rule]:not(.dragging) {
   color: var(--muted);
   font-size: 12px;
 }
+
+/* ---------- Embedded in the desktop client: the client owns branding ---------- */
+
+.embedded .brand-block {
+  display: none;
+}

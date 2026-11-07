@@ -62,9 +62,53 @@ node smoke-test.mjs
 - TUN 支持 `udp_timeout`、`endpoint_independent_nat`、自定义地址、MTU 和 stack。
 - 概览页「目标版本」选择 `1.15.x`（alpha）时按 1.15 迁移说明生成：TUN 不再输出已弃用的 `stack`（1.17 移除），改用 sing-tun 自有网络栈，可选输出 Linux `multi_queue`；cache file 可输出 `buffer_size` 与 `flush_interval`；Android/iOS 导出同样不写 `stack`。其他目标版本保持 1.14 结构。
 - API 默认使用 sing-box 1.14 的 `services.api`，也可切换到旧 `experimental.clash_api`。
+- 「Clash 模式规则」默认开启：在拒绝/私网直连规则之后、Fake-IP 与用户规则之前生成 `clash_mode: "Direct"` → `DIRECT`、`clash_mode: "Global"` → 最终出站（为 `DIRECT` 时用 `PROXY`）；DNS 在拒绝规则之后生成 Direct → `local-dns`、Global → `ggdns`。默认 `Rule` 模式下这些规则不命中，客户端或面板经 Clash API 切换模式时即时生效。
+- mixed 入站可选「设为系统代理」，输出 `set_system_proxy: true`，由 sing-box 在启动时设置、退出时还原系统代理。
 - 路由默认输出 `route.default_domain_resolver`，DNS 服务器自身域名会输出 `domain_resolver`，避免 1.14 中 DNS rule `outbound` 和 outbound `domain_strategy` 迁移带来的兼容问题。
 - cache file 默认使用 `store_dns` 与 `store_fakeip`，不再生成 `dns.independent_cache` 或 `experimental.cache_file.store_rdrc`。
 - 右侧预览会扫描常见 1.14 不兼容字段，包括旧 DNS server `address`、legacy inbound sniff 字段、legacy special outbound、DNS rule `outbound` 和未设置 `match_response` 的响应地址匹配。
+
+## 桌面客户端（desktop/，Windows）
+
+`desktop/` 是一个基于 Tauri 2 的 sing-box 客户端：运行官方 sing-box 内核，界面功能参照官方客户端（sing-box-dashboard），并把本配置工坊作为其中一个模块缝合进来。网页版不受影响。
+
+- **概览**：连接 / 断开、当前配置文件切换、上传 / 下载速率与总量、内存、连接数、出站模式（规则 / 全局 / 直连）、快捷开关。
+- **分组**：selector 点击切换、单组 / 全部测速、折叠；开启 cache file 时内核会记住选择。
+- **连接**：活动 / 已关闭、搜索、排序、单条或全部关闭，显示规则、出站链、进程与流量。
+- **日志**：等级筛选、搜索、暂停滚动、复制、保存到文件、清空。
+- **配置文件**：三种类型——
+  - 工坊：在「配置工坊」页可视化编辑（每个工坊配置有独立的工坊状态），每次修改约 0.4 秒后保存为配置文件；
+  - 远程：从链接下载完整的 sing-box JSON 配置，可设自动更新间隔，下载不受 CORS 限制；
+  - 本地：粘贴、导入文件或在内置 JSON 编辑器中编写，可调用 `sing-box check` 校验。
+- **配置工坊**：嵌入完整的工坊页面，顶部栏切换正在编辑的工坊配置、显示是否正在使用。工坊里的订阅、Sub-Store 与 Ruleset Hub 请求由客户端原生发起，不需要订阅代理。
+- **设置**：启动时自动连接、配置变更时自动重载、内核版本管理、工坊目标版本跟随内核、弃用字段兼容、自定义内核路径、管理员身份重启、数据目录、清除缓存。
+
+测试版（alpha / beta / rc）内核适配：
+- 版本管理：设置页从 GitHub Releases 列出最新稳定版和最新测试版（只列出有当前架构 Windows 构建的版本），一键下载到数据目录 `cores/<版本>/` 并切换；已安装的版本可随时切换或删除；与内置内核相同的版本不会重复下载。连接中切换内核会自动重启。
+- 工坊目标版本跟随内核（默认开启）：工坊配置按当前内核生成——1.15 alpha 使用 1.15.x 结构（不输出已弃用的 TUN `stack`，开放 `multi_queue`、cache file 写缓冲），1.14 稳定版使用 1.14 结构。切换内核时先让工坊重新生成并保存，再只重启一次内核；即使没打开过工坊页也会在后台完成。关闭跟随后，目标版本与内核不一致时工坊会给出告警。
+- 弃用字段兼容：sing-box 对「计划在下一个小版本移除」的弃用字段直接拒绝启动（例如 1.15 alpha 会拒绝 1.16 将移除的 `store_rdrc`、旧 DNS 地址过滤等）。启动失败时客户端从报错中识别 `ENABLE_DEPRECATED_*` 变量，可一键「兼容并重试」；已开启的兼容项在设置页管理，启动和 `sing-box check` 时都会带上。
+- 弃用提示：运行中内核报告的弃用字段汇总显示在概览页，便于迁移。
+
+实时生效：当前使用的配置文件发生变化（工坊里修改、远程更新、JSON 编辑保存、切换配置、快捷开关）且内核运行中时，客户端先 `sing-box check`，通过才替换配置并重启内核；校验失败不会影响正在运行的内核。sing-box 在 Windows 上没有进程内重载，所以应用配置 = 校验 + 重启；出站模式、分组选择、测速和关闭连接经 Clash API 即时完成，不重启。
+
+快捷开关是叠加在任意配置文件之上的客户端覆盖项，不修改配置文件本身：系统代理（mixed/http 入站 `set_system_proxy`）、TUN（关闭时移除 tun 入站）、允许局域网（代理入站监听 `0.0.0.0`）、日志等级。「恢复为配置默认」清除全部覆盖。
+
+其他：
+- 控制通道：配置里已有 `experimental.clash_api` 时直接使用；否则只在交给内核的副本中注入仅监听 `127.0.0.1`、带随机 secret 的 clash_api。API 请求经 Rust 端转发，页面拿不到 secret。
+- 托盘：左键显示窗口，菜单可连接 / 断开、切换模式、退出；关闭窗口只隐藏到托盘，内核继续运行。
+- TUN 需要管理员权限：未提权时概览页提示，可一键以管理员身份重启客户端。断开时向内核发送 Ctrl+Break，让 sing-box 正常退出并还原路由和系统代理，超时才强制结束；客户端异常退出时内核随 Job Object 一并结束。
+- 数据目录：`%APPDATA%\io.github.singbox-webconfig.desktop`（`profiles/` 配置文件，`profiles.json` 列表与客户端设置，`config.json` 当前运行配置，`work/` 内核工作目录）。
+
+开发与打包（需要 Rust 与 Node.js）：
+
+```bash
+cd desktop
+pnpm install
+pnpm dev      # 组装 desktop/dist（客户端界面 + workshop/ 下的工坊），下载官方内核到 desktop/core/，启动调试版
+pnpm build    # 生成 NSIS 安装包，内核随包安装到 core\sing-box.exe
+```
+
+打包内置的内核由 `scripts/fetch-core.mjs` 从 SagerNet/sing-box 的 GitHub Releases 下载（已存在则跳过，`--force` 重新下载，`--alpha` 取最新测试版，传版本号如 `1.14.4` 可固定版本）；运行时也可以在设置页下载其他版本或指定 `sing-box.exe` 路径。
 
 ## 参考
 

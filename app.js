@@ -1,7 +1,17 @@
 (function () {
   "use strict";
 
-  const STORAGE_KEY = "singbox-webconfig-state-v1";
+  // Embedded in the desktop client (desktop/), the same-origin parent page
+  // exposes a host object; each workshop profile keeps its own saved state.
+  const embedHost = (() => {
+    try {
+      return window.parent && window.parent !== window ? window.parent.__SINGBOX_CLIENT_HOST__ || null : null;
+    } catch (error) {
+      return null;
+    }
+  })();
+  const embedProfileId = embedHost ? new URLSearchParams(window.location?.search || "").get("profile") || "" : "";
+  const STORAGE_KEY = `singbox-webconfig-state-v1${embedProfileId ? `:${embedProfileId}` : ""}`;
   const ALL_NODES_FOLDER = "all";
   const UNCATEGORIZED_FOLDER = "uncategorized";
   const RULESET_HUB_URL = "https://github.com/GUI-for-Cores/Ruleset-Hub/releases/download/latest/sing-full.json";
@@ -46,6 +56,9 @@
   const DEFAULT_RULESET_HUB = window.__RULESET_HUB_DATA__ && Array.isArray(window.__RULESET_HUB_DATA__.list)
     ? window.__RULESET_HUB_DATA__
     : BUILTIN_RULESET_HUB;
+  // Clash API mode names; "Rule" is sing-box's default_mode.
+  const CLASH_MODE_DIRECT = "Direct";
+  const CLASH_MODE_GLOBAL = "Global";
   const RULE_REORDER_LONG_PRESS_MS = 450;
   const RULE_REORDER_MOVE_THRESHOLD = 8;
 
@@ -514,6 +527,7 @@
         enableMixed: true,
         mixedListen: "127.0.0.1",
         mixedPort: 7890,
+        mixedSystemProxy: false,
         enableTun: true,
         tunStack: "mixed",
         tunMultiQueue: false,
@@ -574,6 +588,7 @@
         enableRouteOptions: true,
         enableResolveAction: true,
         enableClashApi: true,
+        clashModeRules: true,
         apiMode: "services",
         clashController: "127.0.0.1:9090",
         apiCorsOrigin: "http://127.0.0.1:9090",
@@ -673,6 +688,17 @@
   init();
 
   function init() {
+    if (embedHost) {
+      document.documentElement.classList.add("embedded");
+      syncTargetWithCore();
+      // The client calls this when its core version or follow setting changes.
+      window.__SINGBOX_WORKSHOP__ = {
+        coreChanged() {
+          syncTargetWithCore();
+          render();
+        },
+      };
+    }
     renderStaticIcons();
     render();
     bindGlobalEvents();
@@ -1842,6 +1868,7 @@
             ${checkboxField("启用 mixed 入站", "settings.enableMixed", state.settings.enableMixed, "", "提供 HTTP/SOCKS 混合代理端口。")}
             ${textField("mixed 监听", "settings.mixedListen", state.settings.mixedListen, "", "", "mixed 入站绑定的本机地址。")}
             ${numberField("mixed 端口", "settings.mixedPort", state.settings.mixedPort, "", "mixed 代理监听端口。")}
+            ${checkboxField("设为系统代理", "settings.mixedSystemProxy", state.settings.mixedSystemProxy, "", "mixed 入站 set_system_proxy：启动时设置、退出时还原系统代理（Windows/macOS/Linux 桌面）。")}
             ${checkboxField("启用 TUN", "settings.enableTun", state.settings.enableTun, "", "创建虚拟网卡接管系统流量。")}
             ${targetsSingBox115()
               ? checkboxField("multi_queue", "settings.tunMultiQueue", state.settings.tunMultiQueue, "", "1.15+ 仅 Linux：基于 IFF_MULTI_QUEUE 让吞吐随 CPU 核数扩展。1.15 已弃用 stack，改用 sing-tun 自有网络栈。")
@@ -1869,6 +1896,7 @@
           </div>
           <div class="field-grid three">
             ${checkboxField("启用 Clash API", "settings.enableClashApi", state.settings.enableClashApi, "", "开启面板/API 控制接口。")}
+            ${checkboxField("Clash 模式规则", "settings.clashModeRules", state.settings.clashModeRules, "", "生成 clash_mode = Direct / Global 的路由与 DNS 规则，客户端、面板可在规则 / 全局 / 直连间即时切换，无需重启。")}
             ${selectField("API 输出", "settings.apiMode", state.settings.apiMode, [
               ["services", "services.api"],
               ["legacy", "experimental.clash_api"],
@@ -2548,6 +2576,7 @@
     els.warningList.dataset.count = String(warnings.length);
     els.warningCount.textContent = String(warnings.length);
     els.profileSummary.textContent = `${state.meta.name} · ${state.nodes.length} 节点 · ${state.groups.filter((group) => group.enabled).length} 分组 · ${state.rules.filter((rule) => rule.enabled).length} 规则`;
+    if (embedHost) embedHost.workshopConfigChanged(embedProfileId, previewJson);
   }
 
 
@@ -2575,6 +2604,29 @@
   // few new fields; older targets keep the 1.14 schema unchanged.
   function targetsSingBox115() {
     return state.meta.version === "1.15.x";
+  }
+
+  // Maps a sing-box core version ("1.15.0-alpha.13", "1.14.4") to the
+  // closest target this workshop can generate; null when unknown.
+  function targetForCoreVersion(version) {
+    const match = /^(\d+)\.(\d+)/.exec(String(version || ""));
+    if (!match || Number(match[1]) !== 1) return null;
+    const minor = Number(match[2]);
+    if (minor >= 15) return "1.15.x";
+    if (minor >= 12) return `1.${minor}+`;
+    return null;
+  }
+
+  // Embedded in the desktop client: follow the running core's version so
+  // an alpha core gets the 1.15 schema (no deprecated TUN stack) and a
+  // stable core gets 1.14. Returns true when the target changed.
+  function syncTargetWithCore() {
+    const core = embedHost?.coreInfo?.();
+    const target = core?.followTarget ? targetForCoreVersion(core.version) : null;
+    if (!target || target === state.meta.version) return false;
+    state.meta.version = target;
+    persistState();
+    return true;
   }
 
   function buildConfig() {
@@ -2625,6 +2677,7 @@
         listen: state.settings.mixedListen || "127.0.0.1",
         listen_port: numberOr(state.settings.mixedPort, 7890),
       });
+      if (state.settings.mixedSystemProxy) inbounds[inbounds.length - 1].set_system_proxy = true;
     }
 
     if (state.settings.enableTun) {
@@ -2734,6 +2787,15 @@
         action: "route",
         outbound: "DIRECT",
       });
+    }
+
+    // Placed after the reject/private rules so they still apply in every
+    // mode, and before user rules so Direct/Global override them.
+    if (state.settings.clashModeRules) {
+      rules.push(
+        { clash_mode: CLASH_MODE_DIRECT, action: "route", outbound: "DIRECT" },
+        { clash_mode: CLASH_MODE_GLOBAL, action: "route", outbound: routeOutboundOrFallback(secureProxyOutbound("")) },
+      );
     }
 
     if (state.settings.fakeIpRoute && state.settings.fakeIp) {
@@ -2954,6 +3016,13 @@
         invert: true,
         action: "reject",
       });
+    }
+
+    if (state.settings.clashModeRules) {
+      dns.rules.push(
+        { clash_mode: CLASH_MODE_DIRECT, action: "route", server: "local-dns" },
+        { clash_mode: CLASH_MODE_GLOBAL, action: "route", server: "ggdns" },
+      );
     }
 
     if (state.settings.dnsUseArchitectureRules !== false) {
@@ -3571,6 +3640,11 @@
 
   function validateConfig(config) {
     const warnings = [];
+    const embeddedCore = embedHost?.coreInfo?.();
+    const coreTarget = targetForCoreVersion(embeddedCore?.version);
+    if (coreTarget && coreTarget !== state.meta.version) {
+      warnings.push(`客户端内核为 sing-box ${embeddedCore.version}，目标版本却是 ${state.meta.version}，建议改为 ${coreTarget}（或在客户端设置中开启「工坊目标版本跟随内核」）。`);
+    }
     const tags = config.outbounds.map((outbound) => outbound.tag).filter(Boolean);
     const duplicates = tags.filter((tag, index) => tags.indexOf(tag) !== index);
     const targetTags = new Set(tags);
@@ -5232,11 +5306,12 @@
     }
     fetchingSubscriptions.add(sub.id);
     // Sub-Store runs locally, so a remote CORS proxy could not reach it anyway.
-    const proxied = sub.source !== "substore" && Boolean(String(state.subscriptionProxy || "").trim());
+    // Embedded in the desktop client, fetches are native: no CORS, no proxy.
+    const proxied = !embedHost && sub.source !== "substore" && Boolean(String(state.subscriptionProxy || "").trim());
     try {
       let response;
       try {
-        response = await fetch(proxied ? subscriptionFetchUrl(sub.url) : sub.url, {
+        response = await appFetch(proxied ? subscriptionFetchUrl(sub.url) : sub.url, {
           headers: {
             Accept: "text/plain, application/json;q=0.9, */*;q=0.8",
           },
@@ -5321,7 +5396,7 @@
       return;
     }
     const read = async (path) => {
-      const response = await fetch(`${base}${path}`);
+      const response = await appFetch(`${base}${path}`);
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`.trim());
       const body = await response.json();
       return Array.isArray(body?.data) ? body.data : [];
@@ -5970,6 +6045,7 @@
       : null;
 
     try {
+      if (embedHost) return await appFetch(RULESET_HUB_URL);
       return await fetch(RULESET_HUB_URL, {
         cache: "no-store",
         ...(controller ? { signal: controller.signal } : {}),
@@ -7298,6 +7374,12 @@
     return Promise.resolve();
   }
 
+  // fetch() that goes through the desktop client when embedded there.
+  function appFetch(url, options = {}) {
+    if (embedHost && /^https?:/i.test(String(url))) return embedHost.fetch(String(url), options);
+    return fetch(url, options);
+  }
+
   function showToast(message) {
     const existing = document.querySelector(".toast");
     if (existing) existing.remove();
@@ -7336,6 +7418,7 @@
       renderRules,
       renderLabs,
       buildDnsGraph,
+      targetForCoreVersion,
       deleteNode(id) {
         deleteById("nodes", id);
       },

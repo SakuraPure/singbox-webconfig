@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN" translate="no" class="notranslate">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="google" content="notranslate" />
+    <title>sing-box 工坊客户端</title>
+    <link rel="stylesheet" href="./client.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="nav" aria-label="客户端导航">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">SB</div>
+          <div>
+            <strong>sing-box</strong>
+            <span>工坊客户端</span>
+          </div>
+        </div>
+        <nav id="nav" class="nav-list"></nav>
+        <div id="navFooter" class="nav-footer"></div>
+      </aside>
+      <main class="main">
+        <div id="view" class="view"></div>
+        <section id="workshopHost" class="workshop-host" hidden>
+          <header id="workshopBar" class="workshop-bar"></header>
+          <iframe id="workshopFrame" title="配置工坊"></iframe>
+        </section>
+      </main>
+    </div>
+    <dialog id="dialog" class="dialog"></dialog>
+    <script src="./client.js" defer></script>
+  </body>
+</html>

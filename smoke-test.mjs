@@ -1262,4 +1262,38 @@ if (!reloadedApi.renderLabs().includes("<svg")) throw new Error("Expected labs p
 reloadedApi.updateSettings({ enableDns: false });
 if (reloadedApi.buildDnsGraph(reloadedApi.buildConfig()) !== null) throw new Error("Expected no DNS graph when DNS is disabled");
 
+// Clash mode rules: Direct/Global switches for the desktop client and panels.
+reloadedApi.updateSettings({ enableDns: true, clashModeRules: true, mixedSystemProxy: true, enableMixed: true });
+const modeConfig = reloadedApi.buildConfig();
+const routeModeRules = modeConfig.route.rules.filter((rule) => rule.clash_mode);
+if (JSON.stringify(routeModeRules.map((rule) => [rule.clash_mode, rule.outbound])) !== JSON.stringify([["Direct", "DIRECT"], ["Global", modeConfig.route.final === "DIRECT" ? "PROXY" : modeConfig.route.final]])) {
+  throw new Error(`Expected Direct/Global clash_mode route rules, got ${JSON.stringify(routeModeRules)}`);
+}
+const fakeIpRouteIndex = modeConfig.route.rules.findIndex((rule) => rule.ip_cidr && rule.action === "route");
+if (fakeIpRouteIndex >= 0 && modeConfig.route.rules.indexOf(routeModeRules[1]) > fakeIpRouteIndex) {
+  throw new Error("Expected clash_mode route rules before the Fake-IP and user rules");
+}
+const dnsModeRules = modeConfig.dns.rules.filter((rule) => rule.clash_mode);
+if (JSON.stringify(dnsModeRules.map((rule) => [rule.clash_mode, rule.server])) !== JSON.stringify([["Direct", "local-dns"], ["Global", "ggdns"]])) {
+  throw new Error(`Expected Direct/Global clash_mode DNS rules, got ${JSON.stringify(dnsModeRules)}`);
+}
+if (modeConfig.inbounds.find((inbound) => inbound.type === "mixed")?.set_system_proxy !== true) {
+  throw new Error("Expected mixed inbound set_system_proxy when mixedSystemProxy is enabled");
+}
+reloadedApi.updateSettings({ clashModeRules: false, mixedSystemProxy: false });
+const noModeConfig = reloadedApi.buildConfig();
+if (noModeConfig.route.rules.some((rule) => rule.clash_mode) || noModeConfig.dns.rules.some((rule) => rule.clash_mode)) {
+  throw new Error("Expected no clash_mode rules when clashModeRules is disabled");
+}
+if ("set_system_proxy" in (noModeConfig.inbounds.find((inbound) => inbound.type === "mixed") || {})) {
+  throw new Error("Expected no set_system_proxy by default");
+}
+
+// Desktop client: the workshop target follows the core version.
+for (const [version, target] of [["1.15.0-alpha.13", "1.15.x"], ["1.16.0-beta.1", "1.15.x"], ["1.14.4", "1.14+"], ["1.13.11", "1.13+"], ["1.11.0", null], ["", null]]) {
+  if (reloadedApi.targetForCoreVersion(version) !== target) {
+    throw new Error(`Expected core ${version || "(none)"} to map to target ${target}, got ${reloadedApi.targetForCoreVersion(version)}`);
+  }
+}
+
 console.log("smoke test passed");

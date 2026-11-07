@@ -1,0 +1,16 @@
+{
+  "name": "singbox-webconfig-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "web": "node scripts/copy-web.mjs",
+    "core": "node scripts/fetch-core.mjs",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}
