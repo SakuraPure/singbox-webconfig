@@ -119,11 +119,18 @@
     { value: "http", label: "HTTP" },
     { value: "anytls", label: "AnyTLS" },
     { value: "mieru", label: "Mieru" },
+    { value: "shadowtls", label: "ShadowTLS" },
   ];
 
   // 这些协议在 sing-box 中强制要求 TLS（缺 tls 会在启动时报 TLS required），
   // 定义在此处以保证初始 normalizeState() 时已初始化。
-  const tlsRequiredProtocols = new Set(["trojan", "hysteria2", "tuic", "anytls"]);
+  const tlsRequiredProtocols = new Set(["trojan", "hysteria2", "tuic", "anytls", "shadowtls"]);
+
+  // ShadowTLS only carries another node's traffic (that node chains to it via detour);
+  // selecting it directly in a group would not proxy anything.
+  function isTransportOnlyNode(node) {
+    return node?.type === "shadowtls";
+  }
 
   const strategyOptions = [
     { value: "prefer_ipv4", label: "prefer_ipv4" },
@@ -3365,6 +3372,10 @@
     } else if (node.type === "socks" || node.type === "http") {
       if (node.username) base.username = node.username;
       if (node.password) base.password = node.password;
+    } else if (node.type === "shadowtls") {
+      const version = normalizeShadowTlsVersion(node.shadowtlsVersion);
+      base.version = version;
+      if (version > 1) base.password = node.password || "";
     }
 
     if (node.detour && node.detour !== "DIRECT" && node.detour !== node.tag) {
@@ -4065,6 +4076,17 @@
       `;
     }
 
+    if (node.type === "shadowtls") {
+      return `
+        ${selectField("ShadowTLS 版本", "dialog.shadowtlsVersion", String(normalizeShadowTlsVersion(node.shadowtlsVersion)), [
+          ["3", "v3"],
+          ["2", "v2"],
+          ["1", "v1（无密码）"],
+        ], "nodeShadowTlsVersion", "由 Shadowsocks 等节点把链式上游指向本节点使用；SNI 填握手伪装的域名。")}
+        ${textField("密码", "dialog.password", node.password || "", "v2/v3 需要", "nodePassword")}
+      `;
+    }
+
     if (node.type === "socks" || node.type === "http") {
       return `
         ${textField("用户名", "dialog.username", node.username || "", "可选", "nodeUsername")}
@@ -4112,6 +4134,7 @@
       flow: valueOf("nodeFlow"),
       packetEncoding: valueOf("nodePacketEncoding") || "xudp",
       congestionControl: valueOf("nodeCongestion") || "bbr",
+      shadowtlsVersion: normalizeShadowTlsVersion(valueOf("nodeShadowTlsVersion")),
       username: valueOf("nodeUsername"),
       transportType: valueOf("nodeTransport") || "tcp",
       path: valueOf("nodePath"),
@@ -4151,6 +4174,7 @@
       flow: "",
       packetEncoding: "xudp",
       congestionControl: "bbr",
+      shadowtlsVersion: 3,
       username: "",
       transportType: "tcp",
       path: "",
@@ -4574,6 +4598,7 @@
     const importedNodes = [];
     const diff = { added: [], changed: [], removed: [], affectedRules: [] };
     for (const node of parsed.nodes) {
+      const subscriptionDetour = node.detour;
       if (node.detour && importedTagMap.has(node.detour)) {
         node.detour = importedTagMap.get(node.detour);
       }
@@ -4582,8 +4607,11 @@
       if (previous) {
         // Chaining and per-node DNS settings are workshop-side choices; keep them across refreshes.
         for (const field of NODE_LOCAL_FIELDS) if (previous[field]) node[field] = previous[field];
+        // An unresolved chain copied from the subscription itself (e.g. its shadowtls half was
+        // skipped by an older import) is not a workshop choice: take the freshly mapped one.
+        if (subscriptionDetour && previous.detour === subscriptionDetour) node.detour = importedTagMap.get(subscriptionDetour) || subscriptionDetour;
         if (previous.pendingAssign) node.pendingAssign = true;
-      } else if (subscription) {
+      } else if (subscription && !isTransportOnlyNode(node)) {
         node.pendingAssign = true;
       }
       const normalized = normalizeNode(node);
@@ -4711,8 +4739,10 @@
       .map((proxy) => ({
         name: valueToText(pick(proxy, ["name", "tag"])),
         node: mihomoProxyToNode(proxy, source),
+        proxy,
       }))
-      .filter((entry) => entry.node);
+      .filter((entry) => entry.node)
+      .flatMap(mihomoShadowTlsEntries);
     const tagMap = new Map(entries.map((entry) => [entry.name, entry.node.tag]).filter(([name]) => name));
     for (const entry of entries) {
       if (entry.node.detour && tagMap.has(entry.node.detour)) {
@@ -4720,6 +4750,31 @@
       }
     }
     return entries.map((entry) => entry.node);
+  }
+
+  // mihomo puts ShadowTLS on the ss proxy as a plugin; sing-box needs a separate shadowtls
+  // outbound (holding the real server) that the shadowsocks node chains to via detour.
+  function mihomoShadowTlsEntries(entry) {
+    const proxy = entry.proxy;
+    const plugin = valueToText(pick(proxy, ["plugin"])).toLowerCase();
+    if (entry.node.type !== "shadowsocks" || plugin !== "shadow-tls") return [entry];
+    const opts = pickObject(proxy, ["plugin-opts", "pluginOpts"]);
+    const name = `${entry.name || entry.node.tag}_shadowtls`;
+    const shadowTls = createNode({
+      tag: name,
+      type: "shadowtls",
+      server: entry.node.server,
+      serverPort: entry.node.serverPort,
+      password: valueToText(pick(opts, ["password"])),
+      shadowtlsVersion: normalizeShadowTlsVersion(pick(opts, ["version"]) || 2),
+      tlsEnabled: true,
+      serverName: valueToText(pick(opts, ["host"])),
+      utlsFingerprint: entry.node.utlsFingerprint,
+      source: entry.node.source,
+    });
+    entry.node.detour = name;
+    entry.node.utlsFingerprint = "";
+    return [entry, { name, node: shadowTls }];
   }
 
   function extractYamlList(text, key) {
@@ -5214,6 +5269,7 @@
       flow: outbound.flow || "",
       packetEncoding: outbound.packet_encoding || "xudp",
       congestionControl: outbound.congestion_control || "bbr",
+      shadowtlsVersion: normalizeShadowTlsVersion(outbound.version),
       username: outbound.username || "",
       transportType: outbound.transport?.type || "tcp",
       path: outbound.transport?.path || "",
@@ -6607,7 +6663,7 @@
   function resolveGroupMembers(group) {
     const members = [];
     if (group.includeAllNodes) {
-      members.push(...state.nodes.map((node) => node.tag));
+      members.push(...state.nodes.filter((node) => !isTransportOnlyNode(node)).map((node) => node.tag));
     }
     members.push(...(group.members || []));
     if (!members.length && group.tag !== "DIRECT" && group.allowDirectFallback !== false) members.push("DIRECT");
@@ -6775,6 +6831,11 @@
     return flow.startsWith("xtls-rprx-vision") ? "xtls-rprx-vision" : flow;
   }
 
+  function normalizeShadowTlsVersion(value) {
+    const version = Number(value);
+    return [1, 2, 3].includes(version) ? version : 3;
+  }
+
   function protocolRequiresTls(type) {
     return tlsRequiredProtocols.has(String(type || "").trim().toLowerCase());
   }
@@ -6922,6 +6983,7 @@
       flow: "",
       packetEncoding: "xudp",
       congestionControl: "bbr",
+      shadowtlsVersion: 3,
       username: "",
       transportType: "tcp",
       path: "",
@@ -6947,6 +7009,7 @@
     normalized.utlsFingerprint = normalizeUtlsFingerprint(normalized.utlsFingerprint);
     normalized.domainStrategy = normalizeNodeDomainStrategy(normalized.domainStrategy);
     normalized.domainResolver = String(normalized.domainResolver || "").trim();
+    normalized.shadowtlsVersion = normalizeShadowTlsVersion(normalized.shadowtlsVersion);
     if (protocolRequiresTls(normalized.type)) {
       normalized.tlsEnabled = true;
       normalized.serverName = String(normalized.serverName || "").trim();

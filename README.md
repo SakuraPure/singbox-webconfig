@@ -7,6 +7,7 @@
 - 导入和自定义节点：支持手动添加，也支持粘贴/文件导入 `ss://`、`vmess://`、`vless://`、`trojan://`、`hysteria2://`、`tuic://`、`anytls://`、`socks://`、`http://` 等常见分享链接。
 - mihomo/Clash 订阅转换：支持从 YAML `proxies:` 列表提取 ss、vmess、vless、trojan、hysteria2、tuic、anytls、socks5、http 节点并写入 sing-box 节点。
 - 链式代理：节点可选择上游出站，生成 sing-box 1.14 outbound `detour`，mihomo 的 `dialer-proxy` 会自动转换。
+- ShadowTLS：支持 `shadowtls` 节点（v1/v2/v3），由 Shadowsocks 等节点把链式上游指向它。Sub-Store / sing-box JSON 中成对的 shadowsocks + shadowtls outbound 原样导入；mihomo 的 ss `plugin: shadow-tls` 会拆成 shadowsocks 节点 + `<名称>_shadowtls` 节点。shadowtls 节点只承载传输，不会被「包含全部节点」的分流组收入，也不进入「待分配」。
 - 订阅链接管理：保存订阅 URL，可尝试浏览器直接抓取；如果返回 base64、分享链接、mihomo YAML 或 sing-box JSON，会自动转换并存入该订阅同名的节点文件夹。再次抓取时按节点名对比：名称不变的节点原地更新连接信息，保留分流组归属、链式上游、IP 策略和域名解析器；订阅中消失的节点会删除并从分流组移除；新节点标记为「待分配」。抓取失败或未识别到节点时保留原内容。「全部更新」依次刷新所有订阅并汇总新增/更新/删除结果。输入 URL 直接抓取也会自动保存订阅，同名的不同订阅各自使用独立文件夹。如果遇到跨域限制（`Failed to fetch`），可以复制订阅内容后粘贴导入，或配置自建订阅代理、改用 Sub-Store（见下文）。
 - 可视化规则集：支持 remote/local/inline `rule_set`，规则页选择的类型会作为最终配置的唯一类型，不再被其他页面转换。
 - 可视化路由规则：支持规则集、域名后缀、关键词、正则、IP CIDR、私有 IP、IP 版本、端口、协议、进程、Clash 模式、route-options、resolve 和原始 JSON 条件。
@@ -45,6 +46,7 @@ node smoke-test.mjs
 - 路由规则使用 `action: "route"` 与 `outbound`，拒绝和 DNS 劫持使用 `action: "reject"` / `action: "hijack-dns"`，不再生成 legacy `block`/`dns` 特殊出站。
 - 分流组使用 sing-box outbound 的 `selector` 与 `urltest`。
 - 节点链式代理使用 outbound Dial Fields 的 `detour`，只在上游不是 `DIRECT` 且不是自身时输出。
+- `shadowtls` outbound 输出 `version`（默认 3）、v2/v3 的 `password` 和必需的 `tls`。
 - 节点可单独设置 IP 策略（优先/仅 IPv4、优先/仅 IPv6）与域名解析器，生成 1.12+ 的 outbound `domain_resolver: { server, strategy }`，不再输出已移除的 `domain_strategy`；未选解析器时使用 `route.default_domain_resolver`。DNS 未启用或节点使用链式上游时不输出（sing-box 设置 detour 后会忽略其他 Dial Fields）。mihomo 的 `ip-version` 与 sing-box JSON 中的 `domain_resolver`/旧 `domain_strategy` 导入时自动转换。
 - 已启用的 remote 规则集输出 URL 与 1.14 `http_client`，local 规则集输出用户填写的 path，inline 规则集输出内联 rules；三者不会相互转换。
 - 每个 remote 规则集可在规则页单独选择 `DIRECT`、节点或分流组作为下载出站；相同出站自动复用同一个 `http_client`，local/inline 不创建下载 client。

@@ -983,6 +983,63 @@ reloadedApi.setSubscriptionProxy("");
   const folderC = convertedC.folderId;
   reloadedApi.deleteSubscription(directC.id);
   reloadedApi.deleteSelectedNodes(reloadedApi.getState().nodes.filter((node) => node.folderId === folderC).map((node) => node.id));
+  // Sub-Store emits ShadowTLS as a shadowsocks outbound chained to a separate shadowtls outbound.
+  reloadedApi.addSubStoreSubscriptions([{ kind: "sub", name: "airport-stls", displayName: "机场 STLS" }]);
+  const subStls = reloadedApi.getState().subscriptions.find((sub) => sub.name === "机场 STLS");
+  const stlsPair = [
+    { tag: "🇼🇸 台湾家宽_01 | 直连× 0.5", type: "shadowsocks", method: "2022-blake3-aes-256-gcm", password: "ss-pass", detour: "🇼🇸 台湾家宽_01 | 直连× 0.5_shadowtls" },
+    { tag: "🇼🇸 台湾家宽_01 | 直连× 0.5_shadowtls", type: "shadowtls", server: "tw.example", server_port: 8443, version: 3, password: "stls-pass", tls: { enabled: true, server_name: "www.php.net" } },
+  ];
+  // Older imports dropped the shadowtls half and saved the raw detour; a refresh must repair it.
+  context.fetch = async () => ({ ok: true, text: async () => JSON.stringify({ outbounds: [stlsPair[0]] }) });
+  await reloadedApi.fetchSubscriptionById(subStls.id);
+  context.fetch = async () => ({ ok: true, text: async () => JSON.stringify({ outbounds: stlsPair }) });
+  await reloadedApi.fetchSubscriptionById(subStls.id);
+  const stlsNodes = reloadedApi.getState().nodes.filter((node) => node.folderId === reloadedApi.getState().subscriptions.find((sub) => sub.id === subStls.id).folderId);
+  const ssNode = stlsNodes.find((node) => node.type === "shadowsocks");
+  const stlsNode = stlsNodes.find((node) => node.type === "shadowtls");
+  if (!ssNode || !stlsNode || ssNode.detour !== stlsNode.tag) throw new Error(`Expected shadowsocks node chained to imported shadowtls node: ${JSON.stringify(stlsNodes.map((node) => [node.tag, node.type, node.detour]))}`);
+  if (stlsNode.pendingAssign || !ssNode.pendingAssign) throw new Error("Expected only the shadowsocks half to wait for group assignment");
+  const stlsConfig = reloadedApi.buildConfig();
+  const stlsOutbound = stlsConfig.outbounds.find((item) => item.tag === stlsNode.tag);
+  if (stlsOutbound?.type !== "shadowtls" || stlsOutbound.version !== 3 || stlsOutbound.password !== "stls-pass" ||
+      stlsOutbound.server !== "tw.example" || stlsOutbound.server_port !== 8443 || stlsOutbound.tls?.server_name !== "www.php.net") {
+    throw new Error(`Unexpected shadowtls outbound: ${JSON.stringify(stlsOutbound)}`);
+  }
+  if (stlsConfig.outbounds.find((item) => item.tag === ssNode.tag)?.detour !== stlsNode.tag) throw new Error("Expected shadowsocks outbound detour to the shadowtls outbound");
+  if (stlsConfig.outbounds.some((item) => Array.isArray(item.outbounds) && item.outbounds.includes(stlsNode.tag))) {
+    throw new Error("Expected shadowtls transport node to stay out of groups");
+  }
+  if (reloadedApi.validateConfig(stlsConfig).some((warning) => warning.includes("链式上游"))) throw new Error("Expected no chain warnings for ShadowTLS pair");
+  const stlsFolder = reloadedApi.getState().subscriptions.find((sub) => sub.id === subStls.id).folderId;
+  reloadedApi.deleteSubscription(subStls.id);
+  reloadedApi.deleteSelectedNodes(reloadedApi.getState().nodes.filter((node) => node.folderId === stlsFolder).map((node) => node.id));
+}
+
+// mihomo writes ShadowTLS as an ss plugin; it becomes a shadowsocks -> shadowtls chain.
+{
+  reloadedApi.importText(`proxies:
+  - name: SS STLS
+    type: ss
+    server: stls.example.com
+    port: 443
+    cipher: 2022-blake3-aes-128-gcm
+    password: ss-pass
+    client-fingerprint: chrome
+    plugin: shadow-tls
+    plugin-opts:
+      host: cloud.tencent.com
+      password: stls-pass
+      version: 3
+`, "shadowtls.yaml");
+  const config = reloadedApi.buildConfig();
+  const ss = config.outbounds.find((item) => item.tag === "SS-STLS");
+  const stls = config.outbounds.find((item) => item.tag === ss?.detour);
+  if (stls?.type !== "shadowtls" || stls.server !== "stls.example.com" || stls.version !== 3 || stls.password !== "stls-pass" ||
+      stls.tls?.server_name !== "cloud.tencent.com" || stls.tls?.utls?.fingerprint !== "chrome") {
+    throw new Error(`Expected mihomo shadow-tls plugin to become a shadowtls outbound: ${JSON.stringify({ ss, stls })}`);
+  }
+  reloadedApi.deleteSelectedNodes(reloadedApi.getState().nodes.filter((node) => ["SS-STLS", ss.detour].includes(node.tag)).map((node) => node.id));
 }
 
 // Starting on the subscriptions tab must not touch state declared later in app.js.
