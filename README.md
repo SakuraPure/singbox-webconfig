@@ -62,6 +62,7 @@ node smoke-test.mjs
 - 高危端口防火墙默认只拒绝 BT/PT `6881-6889`、常见木马/后门端口和 VPN 隧道端口，各分类可独立关闭；默认不包含 TCP/UDP 80/443、DNS、NTP、QUIC、STUN/TURN、语音或游戏端口。
 - 防火墙默认位于用户规则之后、最终路由之前，也可切换为用户规则之前的全局优先拦截；自定义 TCP/UDP 列表支持单端口及 `start-end`/`start:end` 范围，并检查 DNS、NTP、QUIC、STUN 和网页端口冲突。
 - TUN 支持 `udp_timeout`、`endpoint_independent_nat`、自定义地址、MTU 和 stack。
+- 「TUN 不接管 Docker」（默认关闭）在 `auto_route` 开启时输出 `exclude_interface`（Docker 网卡，仅 Linux 生效，其他平台忽略）和 `route_exclude_address`（Docker 网段，单个 IP 自动补 `/32`、`/128`）。两者均为 1.10+ 字段，1.14 与 1.15 目标输出相同，不使用 1.12 已移除的 `inet4_route_exclude_address`；`auto_route` 关闭时不输出并给出告警。
 - 概览页「目标版本」选择 `1.15.x`（alpha）时按 1.15 迁移说明生成：TUN 不再输出已弃用的 `stack`（1.17 移除），改用 sing-tun 自有网络栈，可选输出 Linux `multi_queue`；cache file 可输出 `buffer_size` 与 `flush_interval`；Android/iOS 导出同样不写 `stack`。其他目标版本保持 1.14 结构。
 - API 默认使用 sing-box 1.14 的 `services.api`，也可切换到旧 `experimental.clash_api`。
 - 「Clash 模式规则」默认开启：在拒绝/私网直连规则之后、Fake-IP 与用户规则之前生成 `clash_mode: "Direct"` → `DIRECT`、`clash_mode: "Global"` → 最终出站（为 `DIRECT` 时用 `PROXY`）；DNS 在拒绝规则之后生成 Direct → `local-dns`、Global → `ggdns`。默认 `Rule` 模式下这些规则不命中，客户端或面板经 Clash API 切换模式时即时生效。

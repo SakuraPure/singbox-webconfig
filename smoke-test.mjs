@@ -1282,11 +1282,33 @@ if ("buffer_size" in config114.experimental.cache_file || "flush_interval" in co
   throw new Error("Expected 1.14 target to omit 1.15-only cache_file fields");
 }
 
+if ("exclude_interface" in tun114 || "route_exclude_address" in tun114) {
+  throw new Error("Expected no Docker TUN exclusions by default");
+}
+reloadedApi.updateSettings({ autoRoute: true, tunBypassDocker: true, tunDockerInterfaces: "docker0, br-app", tunDockerAddresses: "172.17.0.0/16, 10.88.0.1, fd00:d0c::/64" });
+const dockerTun = reloadedApi.buildConfig().inbounds.find((inbound) => inbound.type === "tun");
+if (JSON.stringify(dockerTun.exclude_interface) !== JSON.stringify(["docker0", "br-app"])
+  || JSON.stringify(dockerTun.route_exclude_address) !== JSON.stringify(["172.17.0.0/16", "10.88.0.1/32", "fd00:d0c::/64"])
+  || "inet4_route_exclude_address" in dockerTun) {
+  throw new Error(`Expected Docker bypass to emit 1.10+ exclude_interface/route_exclude_address: ${JSON.stringify(dockerTun)}`);
+}
+reloadedApi.updateSettings({ autoRoute: false });
+const noRouteConfig = reloadedApi.buildConfig();
+const noRouteTun = noRouteConfig.inbounds.find((inbound) => inbound.type === "tun");
+if ("exclude_interface" in noRouteTun || "route_exclude_address" in noRouteTun
+  || !reloadedApi.validateConfig(noRouteConfig).some((warning) => warning.includes("TUN 不接管 Docker"))) {
+  throw new Error("Expected Docker bypass to be skipped with a warning when auto_route is off");
+}
+reloadedApi.updateSettings({ autoRoute: true });
+
 reloadedApi.updateMeta({ version: "1.15.x" });
 const config115 = reloadedApi.buildConfig();
 const tun115 = config115.inbounds.find((inbound) => inbound.type === "tun");
 if (!tun115 || "stack" in tun115 || tun115.multi_queue !== true) {
   throw new Error("Expected 1.15 target to drop deprecated TUN stack and emit multi_queue");
+}
+if (!tun115.exclude_interface?.includes("docker0") || !tun115.route_exclude_address?.includes("172.17.0.0/16")) {
+  throw new Error("Expected 1.15 target to keep Docker TUN exclusions");
 }
 if (config115.experimental.cache_file.buffer_size !== "4MB" || config115.experimental.cache_file.flush_interval !== "5m") {
   throw new Error("Expected 1.15 target to emit cache_file buffer_size and flush_interval");

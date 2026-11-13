@@ -544,6 +544,9 @@
         tunUdpTimeout: "1m",
         endpointIndependentNat: true,
         tunAddress: "172.19.0.1/30, fdfe:dcba:9876::1/126",
+        tunBypassDocker: false,
+        tunDockerInterfaces: "docker0",
+        tunDockerAddresses: "172.17.0.0/16, 172.18.0.0/16, 192.168.65.0/24",
         sniff: true,
         enableDns: true,
         dnsStrategy: "prefer_ipv4",
@@ -1890,6 +1893,9 @@
             ${checkboxField("auto_route", "settings.autoRoute", state.settings.autoRoute, "", "自动把系统流量路由进 TUN。")}
             ${checkboxField("strict_route", "settings.strictRoute", state.settings.strictRoute, "", "避免 sing-box 自身连接绕回 TUN。")}
             ${checkboxField("endpoint_independent_nat", "settings.endpointIndependentNat", state.settings.endpointIndependentNat, "", "提升 UDP、游戏和 P2P 的 NAT 兼容性。")}
+            ${checkboxField("TUN 不接管 Docker", "settings.tunBypassDocker", state.settings.tunBypassDocker, "", "让 Docker 网桥和容器网段绕过 TUN：输出 route_exclude_address 与 exclude_interface（1.10+ 字段，1.14/1.15 通用），需要 auto_route。")}
+            ${textField("Docker 网卡", "settings.tunDockerInterfaces", state.settings.tunDockerInterfaces, "docker0, br-xxxx", "", "exclude_interface：仅 Linux 生效（其他平台忽略），容器经这些网卡转发的流量不进 TUN。compose 网桥名为 br-<网络ID>，可用 ip link 查看。留空不输出。")}
+            ${textField("Docker 网段", "settings.tunDockerAddresses", state.settings.tunDockerAddresses, "172.17.0.0/16", "", "route_exclude_address：访问这些网段的流量不进 TUN。默认覆盖 docker0、首个 compose 网络和 Docker Desktop；不要包含 TUN 自身地址段。")}
             ${checkboxField("流量嗅探", "settings.sniff", state.settings.sniff, "", "从 TLS/HTTP 中识别真实域名用于分流。")}
           </div>
         </section>
@@ -2708,6 +2714,13 @@
       }
       if (state.settings.endpointIndependentNat) {
         inbounds[inbounds.length - 1].endpoint_independent_nat = true;
+      }
+      if (state.settings.tunBypassDocker && tun.auto_route) {
+        const excludeInterfaces = splitList(state.settings.tunDockerInterfaces);
+        const excludeAddresses = splitList(state.settings.tunDockerAddresses)
+          .map((address) => (address.includes("/") ? address : `${address}/${address.includes(":") ? 128 : 32}`));
+        if (excludeInterfaces.length) tun.exclude_interface = excludeInterfaces;
+        if (excludeAddresses.length) tun.route_exclude_address = excludeAddresses;
       }
     }
 
@@ -3667,6 +3680,10 @@
 
     if (!config.inbounds.length) {
       warnings.push("没有启用任何入站，客户端将无法接收本机流量。");
+    }
+
+    if (state.settings.enableTun && state.settings.tunBypassDocker && !state.settings.autoRoute) {
+      warnings.push("「TUN 不接管 Docker」依赖 auto_route，当前未输出 exclude_interface / route_exclude_address。");
     }
 
     if (duplicates.length) {
