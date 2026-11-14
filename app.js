@@ -12,6 +12,9 @@
   })();
   const embedProfileId = embedHost ? new URLSearchParams(window.location?.search || "").get("profile") || "" : "";
   const STORAGE_KEY = `singbox-webconfig-state-v1${embedProfileId ? `:${embedProfileId}` : ""}`;
+  // UI preference for the standalone page, kept apart from the config state.
+  const THEME_KEY = "singbox-webconfig-theme";
+  const THEME_LABELS = { system: "跟随系统", light: "浅色", dark: "深色" };
   const ALL_NODES_FOLDER = "all";
   const UNCATEGORIZED_FOLDER = "uncategorized";
   const RULESET_HUB_URL = "https://github.com/GUI-for-Cores/Ruleset-Hub/releases/download/latest/sing-full.json";
@@ -76,6 +79,9 @@
 
   // Lucide-style stroke icons, rendered inline so the page stays dependency-free.
   const ICONS = {
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
+    moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+    monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
     overview: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
     nodes: '<rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/>',
     subscriptions: '<path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/>',
@@ -163,6 +169,7 @@
     "firewallCustomUdpPorts", "firewallScope",
     "enableTun", "autoRoute", "strictRoute", "endpointIndependentNat", "tunUdpTimeout", "sniff", "enableCacheFile",
     "storeFakeIp", "storeDns",
+    "failClosed", "dnsRemoveClientSubnet", "autoDetectInterface",
   ];
   const DNS_PRESET_RULESET_SETTING_KEYS = [
     "dnsLocalRuleSets",
@@ -299,6 +306,29 @@
       },
     },
   };
+
+  DNS_PRESETS.gaming_direct = {
+    name: "游戏优化2.0",
+    badge: "GAMING 2.0",
+    description: "STUN/DTLS 优先强制代理，普通游戏流量遵循已有分流；保留高危端口拦截、真实 IP 解析与 QUIC。",
+    points: ["STUN/DTLS 先走 DNS-PROXY，节点需要支持 UDP", "普通流量保留原有分流，无需填写游戏名单", "清除 DNS ECS，出口缺失不回退直连"],
+    settings: {
+      ...DNS_PRESETS.gaming.settings,
+      stunMode: "proxy",
+      stunPorts: "3478, 5349, 5350, 19302, 10000",
+      sniff: true,
+      autoDetectInterface: true,
+      dnsUseArchitectureRules: true,
+      dnsRemoveClientSubnet: true,
+      failClosed: true,
+      enableHighRiskFirewall: true,
+      enableRouteOptions: false,
+      ntpRouteMode: "follow",
+    },
+  };
+  for (const preset of [DNS_PRESETS.strict, DNS_PRESETS.gaming]) {
+    Object.assign(preset.settings, { failClosed: false, dnsRemoveClientSubnet: false });
+  }
 
   const nodeDomainStrategyOptions = [
     ["", "跟随全局"],
@@ -548,6 +578,8 @@
         tunDockerInterfaces: "docker0",
         tunDockerAddresses: "172.17.0.0/16, 172.18.0.0/16, 192.168.65.0/24",
         sniff: true,
+        failClosed: false,
+        dnsRemoveClientSubnet: false,
         enableDns: true,
         dnsStrategy: "prefer_ipv4",
         localDns: "local",
@@ -635,7 +667,11 @@
   let currentGroupId = null;
   let currentRuleId = null;
   let currentRuleSetId = null;
+  const JSON_TOKENS = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
   let previewJson = "{}";
+  // What the preview pane currently shows; unchanged configs skip the DOM work.
+  let renderedPreviewJson = null;
+  let renderedWarnings = null;
   let lastSyncReport = null;
   let subStoreCatalog = null;
   const NODE_LOCAL_FIELDS = ["detour", "domainStrategy", "domainResolver"];
@@ -674,6 +710,7 @@
     dnsPresetInput: document.getElementById("dnsPresetInput"),
     rulesetHubInput: document.getElementById("rulesetHubInput"),
     importStateButton: document.getElementById("importStateButton"),
+    themeButton: document.getElementById("themeButton"),
     exportStateButton: document.getElementById("exportStateButton"),
     collapsePreviewButton: document.getElementById("collapsePreviewButton"),
     contentGrid: document.querySelector(".content-grid"),
@@ -698,6 +735,8 @@
   init();
 
   function init() {
+    applyTheme();
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
     if (embedHost) {
       document.documentElement.classList.add("embedded");
       syncTargetWithCore();
@@ -707,6 +746,7 @@
           syncTargetWithCore();
           render();
         },
+        themeChanged: applyTheme,
       };
     }
     renderStaticIcons();
@@ -737,6 +777,37 @@
         `;
       })
       .join("");
+  }
+
+  function themePreference() {
+    try {
+      const value = localStorage.getItem(THEME_KEY);
+      return THEME_LABELS[value] ? value : "system";
+    } catch (error) {
+      return "system";
+    }
+  }
+
+  // Embedded, the client's 外观 setting decides; standalone, the topbar toggle.
+  function applyTheme() {
+    const preference = themePreference();
+    const dark = embedHost?.theme
+      ? embedHost.theme() === "dark"
+      : preference === "dark" || (preference === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    els.themeButton.innerHTML = icon({ system: "monitor", light: "sun", dark: "moon" }[preference]);
+    els.themeButton.title = `外观：${THEME_LABELS[preference]}（点击切换）`;
+  }
+
+  function cycleTheme() {
+    const next = { system: "light", light: "dark", dark: "system" }[themePreference()];
+    try {
+      localStorage.setItem(THEME_KEY, next);
+    } catch (error) {
+      // Applies for this page only.
+    }
+    applyTheme();
+    showToast(`外观：${THEME_LABELS[next]}`);
   }
 
   function renderStaticIcons() {
@@ -1485,11 +1556,13 @@
             ${dnsRuleSetPicker("DNS 绕过规则集", "settings.dnsBypassRuleSets", state.settings.dnsBypassRuleSets, "用于路由层 reject，常选 DoH/HTTPDNS 规则集。")}
             ${selectField("STUN/DTLS 处理", "settings.stunMode", state.settings.stunMode || (state.settings.blockWebRtc ? "reject" : "allow"), [
               ["reject", "拒绝（严格）"],
-              ["proxy", "强制代理（游戏）"],
+              ["proxy", "强制代理（需 UDP 节点）"],
               ["allow", "跟随普通路由"],
-            ], "", "STUN 常暴露公网 IP。游戏模式通过代理处理，要求节点支持 UDP。")}
+            ], "", "强制代理会优先于普通分流处理 STUN/DTLS，需要代理节点支持 UDP；跟随普通路由则由分流决定出口。")}
             ${selectField("STUN 代理出站", "settings.stunDetour", state.settings.stunDetour, dnsDetourOptions(), "", "STUN/DTLS 选择强制代理时使用的出站，不应选择 DIRECT。")}
-            ${textField("STUN/语音端口", "settings.stunPorts", state.settings.stunPorts, "3478, 5349, 5350, 19302, 10000", "", "与协议识别共同使用，覆盖常见 STUN/TURN、语音与 NAT 检测端口。")}
+            ${textField("STUN/语音端口", "settings.stunPorts", state.settings.stunPorts, "例如 3478, 5349", "", "可选端口兜底；留空仅使用协议识别和域名规则，减少误伤其他 UDP 服务。")}
+            ${checkboxField("移除 DNS ECS", "settings.dnsRemoveClientSubnet", state.settings.dnsRemoveClientSubnet, "", "清除交给内置 DNS 的查询中携带的客户端子网。")}
+            ${checkboxField("出口缺失时禁止回退直连", "settings.failClosed", state.settings.failClosed, "", "缺失的路由出口生成拒绝动作，空分组不自动加入 DIRECT；显式 DIRECT 规则仍生效。这不是系统级断网保护。")}
             ${checkboxField("私有 IP 直连", "settings.privateDirect", state.settings.privateDirect, "", "局域网和内网地址直接连接。")}
             ${checkboxField("Fake-IP 网段代理", "settings.fakeIpRoute", state.settings.fakeIpRoute, "", "把 Fake-IP 地址段转发到默认代理。")}
             ${checkboxField("UDP route-options", "settings.enableRouteOptions", state.settings.enableRouteOptions, "", "给 UDP 启用连接优化和禁用域名反解。")}
@@ -1501,7 +1574,7 @@
           <div class="section-heading">
             <div>
               <h3>NTP 与高危端口防火墙</h3>
-              <p>NTP 例外位于 DNS 劫持之后；端口防火墙默认只拦截 BT/PT、后门和 VPN 隧道常用端口。</p>
+              <p>NTP 例外位于 STUN 防护之后；端口防火墙默认位于普通用户规则之后。</p>
             </div>
           </div>
           <div class="field-grid three">
@@ -1523,7 +1596,7 @@
             ], "", "推荐模式允许明确的用户规则先放行；全局模式会在私有 IP 和用户规则之前拒绝。")}
           </div>
           <div class="inline-help" style="margin-top: 12px;">
-            系统顺序：嗅探 → DNS 劫持 → NTP → DNS/QUIC/STUN 防泄漏 → 私有 IP/Fake-IP → 用户规则 → 高危端口防火墙 → route-options → resolve → final。选择全局拦截时，防火墙会提前到私有 IP 和用户规则之前。
+            系统顺序：嗅探 → DNS 劫持 → STUN 防护 → NTP → DNS/QUIC 防护 → 私有 IP/模式/Fake-IP → 用户规则 → 高危端口防火墙 → route-options → resolve → final。全局端口防火墙会提前到私有 IP 和用户规则之前。
           </div>
         </section>
       </div>
@@ -1891,11 +1964,11 @@
             ${textField("TUN 地址", "settings.tunAddress", state.settings.tunAddress, "", "", "分配给 TUN 虚拟网卡的地址段。")}
             ${textField("UDP 超时", "settings.tunUdpTimeout", state.settings.tunUdpTimeout, "", "", "UDP 会话无数据后的清理时间。")}
             ${checkboxField("auto_route", "settings.autoRoute", state.settings.autoRoute, "", "自动把系统流量路由进 TUN。")}
-            ${checkboxField("strict_route", "settings.strictRoute", state.settings.strictRoute, "", "避免 sing-box 自身连接绕回 TUN。")}
-            ${checkboxField("endpoint_independent_nat", "settings.endpointIndependentNat", state.settings.endpointIndependentNat, "", "提升 UDP、游戏和 P2P 的 NAT 兼容性。")}
+            ${checkboxField("strict_route", "settings.strictRoute", state.settings.strictRoute, "", "启用严格路由；Windows 下防止其他网卡的普通 DNS 泄漏，不是系统级断网保护。")}
             ${checkboxField("TUN 不接管 Docker", "settings.tunBypassDocker", state.settings.tunBypassDocker, "", "让 Docker 网桥和容器网段绕过 TUN：输出 route_exclude_address 与 exclude_interface（1.10+ 字段，1.14/1.15 通用），需要 auto_route。")}
             ${textField("Docker 网卡", "settings.tunDockerInterfaces", state.settings.tunDockerInterfaces, "docker0, br-xxxx", "", "exclude_interface：仅 Linux 生效（其他平台忽略），容器经这些网卡转发的流量不进 TUN。compose 网桥名为 br-<网络ID>，可用 ip link 查看。留空不输出。")}
             ${textField("Docker 网段", "settings.tunDockerAddresses", state.settings.tunDockerAddresses, "172.17.0.0/16", "", "route_exclude_address：访问这些网段的流量不进 TUN。默认覆盖 docker0、首个 compose 网络和 Docker Desktop；不要包含 TUN 自身地址段。")}
+            ${checkboxField("UDP 端点独立映射与过滤", "settings.endpointIndependentNat", state.settings.endpointIndependentNat, "", "显式设置 udp_mapping / udp_filtering 为 endpoint_independent；关闭时使用内核默认值，不能保证代理服务器的 NAT 类型。")}
             ${checkboxField("流量嗅探", "settings.sniff", state.settings.sniff, "", "从 TLS/HTTP 中识别真实域名用于分流。")}
           </div>
         </section>
@@ -2226,6 +2299,7 @@
     els.downloadAndroidButton.addEventListener("click", downloadAndroidConfig);
     els.downloadIosButton.addEventListener("click", downloadIosConfig);
     els.resetButton.addEventListener("click", resetState);
+    els.themeButton.addEventListener("click", cycleTheme);
     els.importStateButton.addEventListener("click", () => els.stateInput.click());
     els.exportStateButton.addEventListener("click", exportState);
     els.collapsePreviewButton.addEventListener("click", () => {
@@ -2582,10 +2656,21 @@
     const config = buildConfig();
     const warnings = validateConfig(config);
     previewJson = JSON.stringify(config, null, 2);
-    els.configPreview.innerHTML = highlightJson(previewJson);
-    els.warningList.innerHTML = warnings.length
-      ? warnings.map((warning) => `<div class="warning-item">${escapeHtml(warning)}</div>`).join("")
-      : `<div class="warning-item ok">基础校验通过，JSON 可解析。</div>`;
+    // Rebuilding the preview is the most expensive DOM change in the app,
+    // and much more so once a screen reader / UI Automation client (IME,
+    // screenshot and OCR tools) has switched the browser's accessibility
+    // mode on: switching tabs must not redo it.
+    if (previewJson !== renderedPreviewJson) {
+      renderedPreviewJson = previewJson;
+      renderPreviewJson(els.configPreview, previewJson);
+    }
+    const warningKey = warnings.join("\n");
+    if (warningKey !== renderedWarnings) {
+      renderedWarnings = warningKey;
+      els.warningList.innerHTML = warnings.length
+        ? warnings.map((warning) => `<div class="warning-item">${escapeHtml(warning)}</div>`).join("")
+        : `<div class="warning-item ok">基础校验通过，JSON 可解析。</div>`;
+    }
     els.warningList.dataset.count = String(warnings.length);
     els.warningCount.textContent = String(warnings.length);
     els.profileSummary.textContent = `${state.meta.name} · ${state.nodes.length} 节点 · ${state.groups.filter((group) => group.enabled).length} 分组 · ${state.rules.filter((rule) => rule.enabled).length} 规则`;
@@ -2593,11 +2678,33 @@
   }
 
 
+  // Prefer the CSS Custom Highlight API: one text node with highlight
+  // ranges instead of thousands of <span>s, which keeps the DOM (and the
+  // accessibility tree mirrored to UI Automation clients) small.
+  function renderPreviewJson(element, json) {
+    const highlights = globalThis.CSS?.highlights;
+    if (!highlights || typeof Highlight !== "function") {
+      element.innerHTML = highlightJson(json);
+      return;
+    }
+    element.textContent = json;
+    const text = element.firstChild;
+    const groups = { "json-key": [], "json-string": [], "json-number": [], "json-literal": [] };
+    for (const match of json.matchAll(JSON_TOKENS)) {
+      const [token, string, colon, literal] = match;
+      const length = string ? string.length : token.length;
+      const range = new Range();
+      range.setStart(text, match.index);
+      range.setEnd(text, match.index + length);
+      groups[string ? (colon ? "json-key" : "json-string") : literal ? "json-literal" : "json-number"].push(range);
+    }
+    for (const [name, ranges] of Object.entries(groups)) highlights.set(name, new Highlight(...ranges));
+  }
+
   function highlightJson(json) {
     let html = "";
     let last = 0;
-    const tokens = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
-    for (const match of json.matchAll(tokens)) {
+    for (const match of json.matchAll(JSON_TOKENS)) {
       const [token, string, colon, literal] = match;
       html += escapeHtml(json.slice(last, match.index));
       if (string) html += `<span class="${colon ? "json-key" : "json-string"}">${escapeHtml(string)}</span>${colon || ""}`;
@@ -2713,7 +2820,8 @@
         inbounds[inbounds.length - 1].udp_timeout = state.settings.tunUdpTimeout;
       }
       if (state.settings.endpointIndependentNat) {
-        inbounds[inbounds.length - 1].endpoint_independent_nat = true;
+        tun.udp_mapping = "endpoint_independent";
+        tun.udp_filtering = "endpoint_independent";
       }
       if (state.settings.tunBypassDocker && tun.auto_route) {
         const excludeInterfaces = splitList(state.settings.tunDockerInterfaces);
@@ -2763,9 +2871,13 @@
         inbound: inbounds,
         action: "sniff",
       });
+    } else if (inbounds.length && (state.settings.stunMode || (state.settings.blockWebRtc ? "reject" : "allow")) !== "allow") {
+      rules.push({ inbound: inbounds, action: "sniff", sniffer: ["stun", "dtls"] });
     }
 
     if (state.settings.dnsHijack && state.settings.enableDns) rules.push(buildDnsHijackRouteRule());
+
+    rules.push(...buildStunRouteRules());
 
     const ntpRule = buildNtpRouteRule();
     if (ntpRule) rules.push(ntpRule);
@@ -2796,8 +2908,6 @@
         action: "reject",
       });
     }
-
-    rules.push(...buildStunRouteRules());
 
     if (state.settings.firewallScope === "global") rules.push(...buildHighRiskFirewallRules());
 
@@ -2853,6 +2963,20 @@
       final: routeOutboundOrFallback(state.settings.finalOutbound || "PROXY"),
       auto_detect_interface: Boolean(state.settings.autoDetectInterface),
     };
+
+    if (state.settings.failClosed) {
+      const available = new Set(buildOutbounds().map((outbound) => outbound.tag));
+      for (const rule of rules) {
+        if (rule.action === "route" && !available.has(rule.outbound)) {
+          rule.action = "reject";
+          delete rule.outbound;
+        }
+      }
+      if (!available.has(route.final)) {
+        delete route.final;
+        rules.push({ action: "reject" });
+      }
+    }
 
     if (state.settings.enableDns && state.settings.defaultDomainResolver) {
       route.default_domain_resolver = dnsAvailableTagOrFallback(state.settings.defaultDomainResolver, "local-dns", state.settings);
@@ -2929,7 +3053,7 @@
     const action = mode === "proxy"
       ? { action: "route", outbound: secureProxyOutbound(state.settings.stunDetour) }
       : { action: "reject" };
-    const ports = parsePortList(state.settings.stunPorts, [3478, 5349, 5350, 19302, 10000]);
+    const ports = parsePortList(state.settings.stunPorts ?? "3478, 5349, 5350, 19302, 10000");
     const logicalRules = [
       ...(ports.length ? [{ network: "udp", port: ports }] : []),
       { domain_regex: "(^|\\.)(stun|turn)[.-].+" },
@@ -3013,6 +3137,10 @@
         enabled: true,
         timeout: state.settings.dnsOptimisticTimeout || "5m",
       };
+    }
+
+    if (state.settings.dnsRemoveClientSubnet) {
+      dns.rules.push({ action: "route-options", remove_client_subnet: true });
     }
 
     if (state.settings.dnsRejectIpv6) {
@@ -3675,15 +3803,22 @@
     const ruleSetTags = new Set((config.route.rule_set || []).map((item) => item.tag));
 
     if (!state.nodes.length) {
-      warnings.push("尚未导入节点，PROXY/AUTO 分组只能回落到 DIRECT。");
+      warnings.push(state.settings.failClosed ? "尚未导入节点：受保护出口无法建立，禁止回退 DIRECT，请先导入代理节点。" : "尚未导入节点，PROXY/AUTO 分组只能回落到 DIRECT。");
     }
 
-    if (!config.inbounds.length) {
+    if (!config.inbounds?.length) {
       warnings.push("没有启用任何入站，客户端将无法接收本机流量。");
     }
 
     if (state.settings.enableTun && state.settings.tunBypassDocker && !state.settings.autoRoute) {
       warnings.push("「TUN 不接管 Docker」依赖 auto_route，当前未输出 exclude_interface / route_exclude_address。");
+    }
+
+    if (state.settings.failClosed) {
+      const tun = config.inbounds?.find((inbound) => inbound.type === "tun");
+      if (!tun?.auto_route) warnings.push("仅系统代理无法接管所有游戏与浏览器 UDP，请确认已启用 TUN 自动路由。");
+      if (tun && !tun.address?.some((address) => address.includes(":"))) warnings.push("TUN 缺少 IPv6 地址：请配置双栈接管或在系统层阻断 IPv6，DNS 偏好不能代替 IPv6 保护。");
+      if (!config.route.auto_detect_interface) warnings.push("自动出口网卡检测已关闭，请确认 TUN 出站没有路由回环。");
     }
 
     if (duplicates.length) {
@@ -5851,7 +5986,7 @@
 
   function ensureDnsProxyGroup() {
     let group = state.groups.find((item) => item.tag === "DNS-PROXY");
-    const firstNode = state.nodes[0]?.tag || "";
+    const firstNode = state.nodes.find((node) => !isTransportOnlyNode(node))?.tag || "";
     if (!group) {
       group = createGroup({
         tag: "DNS-PROXY",
@@ -5869,11 +6004,21 @@
 
     group.type = "selector";
     group.includeAllNodes = true;
-    group.members = (group.members || []).filter((tag) => tag !== "DIRECT");
+    group.members = (group.members || []).filter((tag) => outboundIsProxyOnly(tag, new Set([group.tag])));
     group.allowDirectFallback = false;
     group.enabled = true;
-    if (!group.default || group.default === "DIRECT") group.default = firstNode;
+    if (!resolveGroupMembers(group).includes(group.default)) group.default = firstNode;
     return group;
+  }
+
+  function outboundIsProxyOnly(tag, seen = new Set()) {
+    if (!tag || tag === "DIRECT" || seen.has(tag)) return false;
+    if (state.nodes.some((node) => node.tag === tag)) return true;
+    const group = state.groups.find((item) => item.enabled && item.tag === tag);
+    if (!group) return false;
+    const members = resolveGroupMembers(group);
+    const visited = new Set([...seen, tag]);
+    return members.length > 0 && members.every((member) => outboundIsProxyOnly(member, visited));
   }
 
   function dnsPresetCatalog() {
@@ -5937,7 +6082,7 @@
     if (!preset) return false;
     const keys = preset.source === "custom"
       ? Object.keys(preset.settings || {})
-      : ["dnsStrategy", "localDns", "remoteDns", "dnsFinal", "defaultDomainResolver", "fakeIp", "blockKnownDnsBypass", "stunMode", "blockQuic"];
+      : ["dnsStrategy", "localDns", "remoteDns", "dnsFinal", "defaultDomainResolver", "fakeIp", "blockKnownDnsBypass", "stunMode", "blockQuic", "failClosed", "dnsRemoveClientSubnet"];
     return keys.every((key) => JSON.stringify(state.settings[key]) === JSON.stringify(preset.settings[key]));
   }
 
@@ -6683,7 +6828,7 @@
       members.push(...state.nodes.filter((node) => !isTransportOnlyNode(node)).map((node) => node.tag));
     }
     members.push(...(group.members || []));
-    if (!members.length && group.tag !== "DIRECT" && group.allowDirectFallback !== false) members.push("DIRECT");
+    if (!members.length && group.tag !== "DIRECT" && group.allowDirectFallback !== false && !state.settings.failClosed) members.push("DIRECT");
     return unique(members.filter((member) => member && member !== "REJECT"));
   }
 
@@ -6696,7 +6841,8 @@
   }
 
   function routeOutboundOrFallback(tag) {
-    return targetExists(tag) ? tag : "DIRECT";
+    // Preserve missing tags until buildRoute replaces them with reject actions.
+    return targetExists(tag) || state.settings.failClosed ? tag : "DIRECT";
   }
 
   function secureProxyOutbound(tag) {
@@ -6950,6 +7096,11 @@
     merged.ui.selectedNodeIds = unique(Array.isArray(merged.ui.selectedNodeIds) ? merged.ui.selectedNodeIds : []).filter((id) => nodeIds.has(id));
 
     delete merged.settings.sniffOverrideDestination;
+    // Retired experimental per-process bypasses must not survive saved-state imports.
+    delete merged.settings.gameDirectEnabled;
+    delete merged.settings.gameDirectProcessNames;
+    delete merged.settings.gameDirectProcessPaths;
+    delete merged.settings.gameDirectDnsDomains;
     delete merged.settings.includeDnsOutbound;
 
     delete merged.settings.ruleSetMode;

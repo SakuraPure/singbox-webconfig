@@ -115,6 +115,7 @@ const documentStub = {
     return new ElementStub(tag);
   },
   body: new ElementStub("body"),
+  documentElement: new ElementStub("html"),
 };
 
 const context = {
@@ -128,7 +129,11 @@ const context = {
     },
   },
   navigator: {},
-  window: { isSecureContext: false, __SINGBOX_WEBCONFIG_TEST__: true },
+  window: {
+    isSecureContext: false,
+    __SINGBOX_WEBCONFIG_TEST__: true,
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+  },
   Blob: class BlobStub {
     constructor(parts, options) {
       this.parts = parts;
@@ -166,6 +171,10 @@ for (const sectionId of ["top-level", "rule-actions", "fakeip-linkage", "errors"
   if (!wikiData.sections.some((section) => section.id === sectionId)) {
     throw new Error(`Expected DNS Wiki section ${sectionId}`);
   }
+}
+
+if (documentStub.documentElement.dataset.theme !== "light" || !elements.get("themeButton").title.includes("跟随系统")) {
+  throw new Error("Expected the standalone workshop to follow a light system theme by default");
 }
 
 const previewApi = context.window.__SINGBOX_WEBCONFIG_TEST_API__;
@@ -241,7 +250,7 @@ if (config.route.default_http_client !== "rule-set-direct") {
 }
 
 const tunInbound = config.inbounds.find((item) => item.type === "tun");
-if (!tunInbound?.udp_timeout || tunInbound.endpoint_independent_nat !== true) {
+if (!tunInbound?.udp_timeout || tunInbound.udp_mapping !== "endpoint_independent" || tunInbound.udp_filtering !== "endpoint_independent" || "endpoint_independent_nat" in tunInbound) {
   throw new Error("Expected TUN advanced options to be generated");
 }
 
@@ -649,6 +658,12 @@ if (anytlsInsecureOutbound?.tls?.server_name !== "any-3.example.com" || anytlsIn
 
 // 没有密码的 anytls 节点不会导致启动失败，但需要在校验列表里被点名。
 api.importText("anytls://@any-5.example.com:8444#AnyTLS NoPass", "anytls-nopass.txt");
+const noInboundConfig = api.buildConfig();
+delete noInboundConfig.inbounds;
+if (!api.validateConfig(noInboundConfig).some((warning) => warning.includes("没有启用任何入站"))) {
+  throw new Error("Expected a config without inbounds to validate with a warning instead of throwing");
+}
+
 const anytlsWarnings = api.validateConfig(api.buildConfig()).join("\n");
 if (!anytlsWarnings.includes("AnyTLS-NoPass") || !anytlsWarnings.includes("缺少密码")) {
   throw new Error("Expected a validation warning for anytls nodes without a password");
@@ -771,6 +786,110 @@ for (const marker of ["DNS 预设库", "save-current-dns-preset", "open-dns-pres
     throw new Error(`Expected DNS preset library UI to include ${marker}`);
   }
 }
+
+// Gaming 2.0 proxies STUN before ordinary routing and retires process exceptions.
+const beforeDirectPreset = api.getState();
+api.applyDnsPreset("gaming_direct");
+let directGamingConfig = api.buildConfig();
+if (api.filteredDnsPresets("游戏优化2.0", "builtin").length !== 1 || api.getState().settings.stunMode !== "proxy") {
+  throw new Error("Expected renamed gaming preset with forced STUN proxy");
+}
+if (directGamingConfig.dns.final !== "ggdns" || directGamingConfig.dns.servers.some((server) => server.type === "fakeip") ||
+    directGamingConfig.dns.rules.some((rule) => rule.query_type) ||
+    directGamingConfig.route.rules.some((rule) => rule.protocol === "quic")) {
+  throw new Error("Expected real DNS records and QUIC to follow ordinary routing");
+}
+if (JSON.stringify(api.getState().rules) !== JSON.stringify(beforeDirectPreset.rules) ||
+    directGamingConfig.route.final !== beforeDirectPreset.settings.finalOutbound) {
+  throw new Error("Expected routed gaming to preserve user routing and final outbound");
+}
+const routedGameRules = directGamingConfig.route.rules;
+const domesticDirectIndex = routedGameRules.findIndex((rule) => rule.outbound === "DIRECT" && rule.rule_set?.includes("geoip-cn"));
+const firewallIndex = routedGameRules.findIndex((rule) => rule.action === "reject" && rule.network === "udp" && rule.port_range?.includes("6881:6889"));
+if (domesticDirectIndex < 0 || firewallIndex <= domesticDirectIndex ||
+    !routedGameRules.some((rule) => rule.action === "reject" && rule.network === "udp" && rule.port?.includes(51820))) {
+  throw new Error("Expected high-risk firewall retained after ordinary direct rules");
+}
+if (!directGamingConfig.dns.rules.some((rule) => rule.remove_client_subnet === true)) {
+  throw new Error("Expected ECS protection in gaming preset");
+}
+// Old saved fields must neither generate exceptions nor survive normalization.
+const retiredGameSettings = {
+  gameDirectEnabled: true,
+  gameDirectProcessNames: "test-game.exe, accelerator-service.exe",
+  gameDirectProcessPaths: "C:\\Games With Spaces\\Game\\game.exe",
+  gameDirectDnsDomains: "game.example, launcher.example",
+};
+api.updateSettings({
+  ...retiredGameSettings,
+  sniff: false,
+  ntpRouteMode: "direct",
+});
+directGamingConfig = api.buildConfig();
+const directRules = directGamingConfig.route.rules;
+if (JSON.stringify(directGamingConfig).includes("test-game.exe") || JSON.stringify(directGamingConfig).includes("game.example")) {
+  throw new Error("Expected retired game exception fields to have no routing or DNS effect");
+}
+const normalizedGamingState = api.normalizeState(api.getState());
+if (Object.keys(retiredGameSettings).some((key) => key in normalizedGamingState.settings)) {
+  throw new Error("Expected saved-state normalization to drop retired gaming settings");
+}
+const sniffIndex = directRules.findIndex((rule) => rule.action === "sniff");
+const stunIndex = directRules.findIndex((rule) => rule.action === "route" && rule.outbound === "DNS-PROXY" && rule.protocol?.includes?.("stun"));
+const ntpIndex = directRules.findIndex((rule) => rule.rules?.some((nested) => nested.protocol === "ntp"));
+const ordinaryDirectIndex = directRules.findIndex((rule) => rule.outbound === "DIRECT" && (rule.ip_is_private || rule.clash_mode || rule.rule_set));
+if (sniffIndex < 0 || stunIndex <= sniffIndex || ntpIndex <= stunIndex || ordinaryDirectIndex <= stunIndex ||
+    !directRules[sniffIndex].sniffer.includes("dtls") || !directRules[stunIndex].protocol.includes("dtls")) {
+  throw new Error("Expected mandatory STUN/DTLS sniffing and proxy before NTP/private/mode/user direct routing");
+}
+api.updateSettings({ stunPorts: "" });
+if (api.buildConfig().route.rules.some((rule) => rule.rules?.some((nested) => nested.port?.includes?.(10000)))) {
+  throw new Error("Expected blank STUN ports to disable broad port heuristics");
+}
+api.applyDnsPreset("gaming_direct");
+const customDirectPreset = api.saveCurrentDnsPreset("Test gaming 2.0 preset");
+const customDirectPortable = api.portableDnsPreset(customDirectPreset.id);
+if (Object.keys(retiredGameSettings).some((key) => key in customDirectPortable.settings)) {
+  throw new Error("Expected exported presets to omit retired gaming settings");
+}
+api.applyDnsPreset("strict");
+api.importDnsPresetPayload({ schema: "singbox-webconfig-dns-preset", version: 1, preset: {
+  ...customDirectPortable, id: "test-direct-roundtrip", settings: { ...customDirectPortable.settings, ...retiredGameSettings },
+} });
+api.applyDnsPreset("test-direct-roundtrip");
+if (api.getState().settings.stunMode !== "proxy" || !api.getState().settings.failClosed || !api.getState().settings.dnsRemoveClientSubnet ||
+    Object.keys(retiredGameSettings).some((key) => key in api.getState().settings) ||
+    Object.keys(retiredGameSettings).some((key) => key in api.portableDnsPreset("test-direct-roundtrip").settings)) {
+  throw new Error("Expected protection settings to roundtrip while retired exceptions are discarded");
+}
+api.applyDnsPreset("gaming_direct");
+await writeFile(new URL("./.codex-tasks/20260706-singbox-114-support/raw/gaming-direct-config.json", import.meta.url), JSON.stringify(api.buildConfig(), null, 2));
+api.updateSettings({ finalOutbound: "missing-protected-exit" });
+if (api.buildConfig().route.final || api.buildConfig().route.rules.at(-1).action !== "reject") {
+  throw new Error("Expected missing protected exit to reject instead of silently turning DIRECT");
+}
+await writeFile(new URL("./.codex-tasks/20260706-singbox-114-support/raw/gaming-direct-missing-exit.json", import.meta.url), JSON.stringify(api.buildConfig(), null, 2));
+api.replaceGroups([
+  ...api.getState().groups.filter((group) => group.tag !== "DNS-PROXY"),
+  { tag: "nested-direct-test", type: "selector", members: ["DIRECT"], enabled: true },
+  { tag: "DNS-PROXY", type: "selector", members: ["nested-direct-test"], default: "nested-direct-test", enabled: true },
+]);
+api.applyDnsPreset("gaming_direct");
+const cleanedDnsGroup = api.buildConfig().outbounds.find((outbound) => outbound.tag === "DNS-PROXY");
+if (cleanedDnsGroup?.outbounds.includes("nested-direct-test") || cleanedDnsGroup?.default === "nested-direct-test") {
+  throw new Error("Expected preset to remove nested DIRECT paths and repair default DNS selection");
+}
+api.replaceGroups([{ tag: "empty-protected", type: "selector", members: [], allowDirectFallback: true, enabled: true }]);
+if (api.buildConfig().outbounds.some((outbound) => outbound.tag === "empty-protected")) {
+  throw new Error("Expected fail-closed empty groups not to acquire DIRECT fallback");
+}
+const gamingPresetHtml = api.renderDns();
+if (!gamingPresetHtml.includes("游戏优化2.0")) throw new Error("Expected renamed gaming preset in UI");
+for (const marker of ["游戏与加速器直连例外", ...Object.keys(retiredGameSettings)]) {
+  if (gamingPresetHtml.includes(marker)) throw new Error(`Unexpected retired gaming UI: ${marker}`);
+}
+api.updateSettings(beforeDirectPreset.settings);
+api.replaceGroups(beforeDirectPreset.groups);
 
 await writeFile(convertedConfigUrl, `${JSON.stringify(converted, null, 2)}\n`);
 
@@ -983,6 +1102,7 @@ reloadedApi.setSubscriptionProxy("");
   const folderC = convertedC.folderId;
   reloadedApi.deleteSubscription(directC.id);
   reloadedApi.deleteSelectedNodes(reloadedApi.getState().nodes.filter((node) => node.folderId === folderC).map((node) => node.id));
+
   // Sub-Store emits ShadowTLS as a shadowsocks outbound chained to a separate shadowtls outbound.
   reloadedApi.addSubStoreSubscriptions([{ kind: "sub", name: "airport-stls", displayName: "机场 STLS" }]);
   const subStls = reloadedApi.getState().subscriptions.find((sub) => sub.name === "机场 STLS");

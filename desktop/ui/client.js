@@ -9,6 +9,8 @@
 
   const WORKSHOP_STATE_KEY = "singbox-webconfig-state-v1";
   const LATENCY_URL = "https://www.gstatic.com/generate_204";
+  const LATENCY_TIMEOUT_MS = 5000;
+  const LATENCY_CONCURRENCY = 10;
   const RELOAD_DELAY_MS = 800;
   const LOG_LIMIT = 3000;
   const CLOSED_LIMIT = 300;
@@ -16,6 +18,10 @@
   const SYSTEM_PROXY_INBOUNDS = new Set(["mixed", "http"]);
   const LOG_LEVELS = ["trace", "debug", "info", "warn", "error", "fatal"];
   const PROFILE_KINDS = { workshop: "工坊", local: "本地", remote: "远程" };
+  const THEMES = { system: "跟随系统", light: "浅色", dark: "深色" };
+  // Cached outside profiles.json so the first paint already has the theme.
+  const THEME_CACHE_KEY = "singbox-client-theme";
+  const SUB_STORE_FRONTEND = "https://sub-store.vercel.app";
 
   const VIEWS = [
     { id: "overview", label: "概览", icon: "overview" },
@@ -24,6 +30,7 @@
     { id: "logs", label: "日志", icon: "logs" },
     { id: "profiles", label: "配置文件", icon: "profiles" },
     { id: "workshop", label: "配置工坊", icon: "workshop" },
+    { id: "substore", label: "Sub-Store", icon: "substore" },
     { id: "settings", label: "设置", icon: "settings" },
   ];
 
@@ -40,6 +47,9 @@
     down: '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
     memory: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    substore: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/>',
+    refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/>',
+    external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   };
 
   const app = {
@@ -54,6 +64,10 @@
     modes: [],
     collapsed: new Set(),
     testing: new Set(),
+    // Per-node delay test results: ms, -1 (failed) or "testing".
+    delays: new Map(),
+    // The active workshop profile was edited since the core last loaded it.
+    workshopUnapplied: false,
     connections: [],
     closed: [],
     totals: { up: 0, down: 0 },
@@ -76,6 +90,9 @@
     saveTimer: null,
     workshopPending: new Map(),
     deprecations: new Map(),
+    // Sub-Store page: URL loaded in the frame, and whether the form is open.
+    subStoreLoaded: "",
+    subStoreEditing: false,
     cores: [],
     releases: null,
     download: null,
@@ -88,6 +105,9 @@
     workshopHost: document.getElementById("workshopHost"),
     workshopBar: document.getElementById("workshopBar"),
     workshopFrame: document.getElementById("workshopFrame"),
+    subStoreHost: document.getElementById("subStoreHost"),
+    subStoreBar: document.getElementById("subStoreBar"),
+    subStoreFrame: document.getElementById("subStoreFrame"),
     dialog: document.getElementById("dialog"),
   };
 
@@ -108,6 +128,7 @@
       return { version: app.status?.version || "", followTarget: app.index.settings.followCoreTarget };
     },
     fetch: hostFetch,
+    theme: () => resolvedTheme(),
   };
 
   async function hostFetch(url, options = {}) {
@@ -146,7 +167,10 @@
       saveIndex();
       if (id === app.index.selected) {
         app.activeInfo = inspectConfig(safeParse(json));
-        if (reload) scheduleReload();
+        // Each restart re-creates inbounds (and the TUN adapter), so edits
+        // made in the workshop are applied together: from the workshop bar,
+        // or when leaving the workshop page.
+        if (reload && app.status?.running) app.workshopUnapplied = true;
       }
       renderWorkshopBar();
     } catch (error) {
@@ -156,6 +180,7 @@
 
   // ---- boot ------------------------------------------------------------
 
+  applyTheme(readThemeCache());
   boot();
 
   async function boot() {
@@ -182,7 +207,12 @@
       app.mode = event.payload;
       render();
     });
-    listen("tray://start", () => applyActive(true));
+    // Started from the tray while the window may be hidden: bring the window
+    // up when it fails so the error is seen.
+    listen("tray://start", async () => {
+      await applyActive(true);
+      if (app.error) invoke("show_window");
+    });
     listen("core://download", (event) => {
       app.download = event.payload;
       const element = document.getElementById("downloadProgress");
@@ -196,7 +226,10 @@
     } catch (error) {
       app.error = String(error);
     }
+    applyTheme(app.index.settings.theme);
     await invoke("kernel_set_deprecated_env", { names: app.index.settings.deprecatedEnv }).catch(() => {});
+    // An elevated relaunch made to start TUN connects right away.
+    const connectOnLaunch = await invoke("take_launch_connect").catch(() => false);
     app.logs.forEach(collectDeprecation);
     await refreshActiveInfo();
     render();
@@ -208,7 +241,7 @@
       // The UI was reloaded while the core kept running.
       app.lastApplied = await effectiveConfigJson(selectedProfile()).catch(() => "");
       refreshRuntime();
-    } else if (app.index.settings.autoConnect && selectedProfile()) {
+    } else if ((connectOnLaunch || app.index.settings.autoConnect) && selectedProfile()) {
       if (selectedProfile()?.kind === "workshop") await prepareWorkshopProfile(selectedProfile().id);
       applyActive(true);
     }
@@ -222,6 +255,8 @@
       autoConnect: false,
       autoReload: true,
       followCoreTarget: true,
+      theme: "system",
+      subStore: { backend: "", frontend: "" },
       deprecatedEnv: [],
       overrides: { systemProxy: null, tun: null, allowLan: null, logLevel: "" },
     };
@@ -231,6 +266,11 @@
     const base = defaultSettings();
     const settings = { ...base, ...(raw?.settings || {}) };
     settings.overrides = { ...base.overrides, ...(raw?.settings?.overrides || {}) };
+    if (!THEMES[settings.theme]) settings.theme = base.theme;
+    settings.subStore = {
+      backend: String(raw?.settings?.subStore?.backend || ""),
+      frontend: String(raw?.settings?.subStore?.frontend || ""),
+    };
     settings.deprecatedEnv = Array.isArray(settings.deprecatedEnv) ? settings.deprecatedEnv.filter((name) => /^[A-Z0-9_]+$/.test(name)) : [];
     const profiles = Array.isArray(raw?.profiles) ? raw.profiles.filter((profile) => profile && profile.id && PROFILE_KINDS[profile.kind]) : [];
     const selected = profiles.some((profile) => profile.id === raw?.selected) ? raw.selected : profiles[0]?.id || null;
@@ -330,6 +370,8 @@
     app.status = status;
     if (status.version && status.version !== previousVersion) syncWorkshopCore();
     if (!status.running) {
+      app.workshopUnapplied = false;
+      app.delays.clear();
       app.proxies = null;
       app.connections = [];
       app.traffic = { up: 0, down: 0 };
@@ -351,10 +393,14 @@
     render();
     try {
       const json = await effectiveConfigJson(selectedProfile());
-      if (!force && !start && app.status?.running && json === app.lastApplied) return;
+      if (!force && !start && app.status?.running && json === app.lastApplied) {
+        app.workshopUnapplied = false;
+        return;
+      }
       app.deprecations.clear();
       app.status = await invoke("kernel_apply", { config: json, start: Boolean(start) });
       app.lastApplied = json;
+      app.workshopUnapplied = false;
       toast(app.status.running ? (start ? "已连接" : "配置已重新加载") : "配置已校验");
       if (app.status.running) refreshRuntime();
     } catch (error) {
@@ -426,15 +472,48 @@
     render();
   }
 
+  // Like the official clients, test each node on its own: nested groups are
+  // skipped, 10 run at a time and every node gets its own timeout. The Clash
+  // API group endpoint shares one timeout across the whole group and drops
+  // the result of every node it cancels, so large groups came back empty.
   async function testGroups(names) {
+    const queue = [];
+    for (const name of names) {
+      for (const member of app.proxies?.[name]?.all || []) {
+        if (Array.isArray(app.proxies[member]?.all) || app.delays.get(member) === "testing") continue;
+        app.delays.set(member, "testing");
+        queue.push(member);
+      }
+    }
     names.forEach((name) => app.testing.add(name));
     render();
-    await Promise.all(names.map((name) =>
-      clashApi("GET", `/group/${encodeURIComponent(name)}/delay?url=${encodeURIComponent(LATENCY_URL)}&timeout=5000`)
-        .catch((error) => toast(`${name}：${error}`))
-        .finally(() => app.testing.delete(name)),
-    ));
+    let timer = null;
+    const update = () => {
+      timer ??= setTimeout(() => {
+        timer = null;
+        if (app.view === "groups") render();
+      }, 200);
+    };
+    const worker = async () => {
+      while (queue.length) {
+        const member = queue.shift();
+        try {
+          const result = await clashApi("GET", `/proxies/${encodeURIComponent(member)}/delay?url=${encodeURIComponent(LATENCY_URL)}&timeout=${LATENCY_TIMEOUT_MS}`);
+          app.delays.set(member, Number(result?.delay) || -1);
+        } catch (error) {
+          app.delays.set(member, -1);
+        }
+        update();
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(LATENCY_CONCURRENCY, queue.length) }, worker));
+    clearTimeout(timer);
+    names.forEach((name) => app.testing.delete(name));
     await refreshRuntime();
+  }
+
+  function delayOf(member) {
+    return app.delays.has(member) ? app.delays.get(member) : latestDelay(app.proxies?.[member]);
   }
 
   async function pollConnections() {
@@ -607,8 +686,10 @@
     const target = event.target.closest("[data-action], [data-view]");
     if (!target || target.disabled) return;
     if (target.dataset.view && !target.dataset.action) {
+      const leavingWorkshop = app.view === "workshop" && target.dataset.view !== "workshop";
       app.view = target.dataset.view;
       render();
+      if (leavingWorkshop && app.workshopUnapplied && app.index.settings.autoReload) applyActive(false);
       if (app.view === "groups") refreshRuntime();
       if (app.view === "connections") pollConnections();
       if (app.view === "settings") loadCores();
@@ -618,7 +699,27 @@
     const handlers = {
       "toggle-core": () => (app.status?.running ? stopCore() : applyActive(true)),
       reload: () => applyActive(false),
-      elevate: () => invoke("relaunch_as_admin").catch((error) => toast(String(error))),
+      "workshop-apply": () => applyActive(false),
+      "set-theme": () => {
+        applyTheme(id);
+        saveIndex();
+        render();
+      },
+      "substore-save": saveSubStore,
+      "substore-edit": () => {
+        app.subStoreEditing = true;
+        render();
+      },
+      "substore-cancel": () => {
+        app.subStoreEditing = false;
+        render();
+      },
+      "substore-reload": () => {
+        app.subStoreLoaded = "";
+        render();
+      },
+      "substore-open": () => invoke("open_url", { url: subStoreUrl() || "https://github.com/sub-store-org/Sub-Store" }).catch((error) => toast(String(error))),
+      elevate: () => invoke("relaunch_as_admin", { connect: Boolean(target.dataset.connect) || Boolean(app.status?.running) }).catch((error) => toast(String(error))),
       "dismiss-error": () => {
         app.error = "";
         render();
@@ -936,13 +1037,34 @@
 
   // ---- rendering -----------------------------------------------------------
 
+  // Mirror connection state into the tray menu and tooltip.
+  function syncTray() {
+    const state = {
+      running: Boolean(app.status?.running),
+      applying: Boolean(app.applying),
+      mode: app.status?.running ? app.mode || "" : "",
+      profile: selectedProfile()?.name || "",
+    };
+    const key = JSON.stringify(state);
+    if (key === app.trayKey) return;
+    app.trayKey = key;
+    invoke("tray_sync", { state }).catch(() => {});
+  }
+
   function render() {
     renderNav();
+    syncTray();
     const workshop = app.view === "workshop";
-    els.view.hidden = workshop;
+    const subStore = app.view === "substore";
+    els.view.hidden = workshop || subStore;
     els.workshopHost.hidden = !workshop;
+    els.subStoreHost.hidden = !subStore;
     if (workshop) {
       renderWorkshop();
+      return;
+    }
+    if (subStore) {
+      renderSubStore();
       return;
     }
     const scroll = els.view.scrollTop;
@@ -1059,7 +1181,7 @@
       ${needsAdmin ? `
         <div class="alert warn">
           <span>当前配置包含 TUN 入站，需要管理员权限。可在下方关闭 TUN 改用系统代理，或以管理员身份重启客户端。</span>
-          <button class="btn small" data-action="elevate">以管理员身份重启</button>
+          <button class="btn small" data-action="elevate" data-connect="1">以管理员身份重启并连接</button>
         </div>` : ""}
       ${errorBlock()}
       ${deprecationBlock()}
@@ -1186,13 +1308,14 @@
           ${collapsed ? "" : `
           <div class="members">
             ${group.all.map((member) => {
-              const delay = latestDelay(app.proxies[member]);
-              const tone = !delay ? "" : delay < 300 ? "ok" : delay < 800 ? "warn" : "bad";
+              const delay = delayOf(member);
+              const tone = delay === "testing" || !delay ? "" : delay < 0 ? "bad" : delay < 300 ? "ok" : delay < 800 ? "warn" : "bad";
+              const label = delay === "testing" ? "…" : delay < 0 ? "超时" : delay ? `${delay} ms` : "";
               const type = app.proxies[member]?.type || "";
               return `
                 <button class="member ${member === group.now ? "active" : ""}" ${selectable ? `data-action="select-outbound" data-group="${esc(name)}" data-name="${esc(member)}"` : "disabled"}>
                   <span class="member-name">${esc(member)}</span>
-                  <span class="member-meta"><span>${esc(type)}</span><span class="delay ${tone}">${delay ? `${delay} ms` : ""}</span></span>
+                  <span class="member-meta"><span>${esc(type)}</span><span class="delay ${tone}">${label}</span></span>
                 </button>`;
             }).join("")}
           </div>`}
@@ -1393,12 +1516,146 @@
       <select data-change="workshop-profile">
         ${workshops.map((profile) => `<option value="${esc(profile.id)}" ${profile.id === editing.id ? "selected" : ""}>${esc(profile.name)}</option>`).join("")}
       </select>
-      <span class="tag ${active ? "on" : ""}">${active ? (running ? (app.index.settings.autoReload ? "使用中 · 修改后自动重载" : "使用中 · 自动重载已关闭") : "使用中 · 未连接") : "未使用"}</span>
+      <span class="tag ${active ? "on" : ""}">${active ? (running ? "使用中" : "使用中 · 未连接") : "未使用"}</span>
       ${editing.updatedAt ? `<span class="muted">已保存 ${esc(timeAgo(editing.updatedAt))}</span>` : ""}
       <span class="spacer"></span>
+      ${active && running && (app.workshopUnapplied || app.applying) ? `
+        <span class="muted">${app.applying ? "正在应用…" : app.index.settings.autoReload ? "有修改未应用，离开工坊页时自动应用" : "有修改未应用"}</span>
+        <button class="btn small primary" data-action="workshop-apply" ${app.applying ? "disabled" : ""}>应用到内核</button>` : ""}
       ${active ? "" : `<button class="btn small primary" data-action="workshop-use">使用此配置</button>`}
       <button class="btn small" data-action="new-workshop">${icon("plus")}新建</button>
     `;
+  }
+
+  // ---- Sub-Store ---------------------------------------------------------
+
+  // The Sub-Store frontend, embedded like the workshop. It talks to the
+  // user's own backend (`?api=`); the client keeps no Sub-Store data.
+  function subStoreUrl() {
+    const { backend, frontend } = app.index.settings.subStore;
+    if (!backend) return "";
+    try {
+      const url = new URL(frontend || SUB_STORE_FRONTEND);
+      url.searchParams.set("api", backend);
+      return url.href;
+    } catch (error) {
+      return "";
+    }
+  }
+
+  // A backend already configured in a workshop profile's Sub-Store section.
+  function workshopSubStoreBackend() {
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (!key?.startsWith(WORKSHOP_STATE_KEY)) continue;
+      const backend = String(safeParse(localStorage.getItem(key))?.subStoreBackend || "").trim();
+      if (backend) return backend;
+    }
+    return "";
+  }
+
+  function renderSubStore() {
+    const url = subStoreUrl();
+    const editing = app.subStoreEditing || !url;
+    els.subStoreFrame.hidden = editing;
+    if (editing) {
+      const { backend, frontend } = app.index.settings.subStore;
+      els.subStoreBar.innerHTML = `
+        <div class="workshop-empty">
+          <h1>Sub-Store</h1>
+          <p>内嵌 Sub-Store 前端，管理订阅、组合订阅和节点处理。需要你自己运行的 Sub-Store 后端；工坊「订阅」页可以把 Sub-Store 订阅同步为节点。</p>
+          <label class="form-field wide-field">后端地址
+            <input id="subStoreBackend" value="${esc(backend || workshopSubStoreBackend())}" placeholder="http://127.0.0.1:3001/你的后端路径" />
+            <span class="muted small">可直接粘贴 Sub-Store「我的」→ 后端管理里复制得到的链接（带 <code>?api=</code>），会同时识别前端和后端。${backend ? "" : "工坊配置里填过 Sub-Store 后端时会自动带出。"}</span>
+          </label>
+          <label class="form-field wide-field">前端地址
+            <input id="subStoreFrontend" value="${esc(frontend)}" placeholder="${SUB_STORE_FRONTEND}" />
+            <span class="muted small">留空使用官方托管前端；后端自带前端（如 Docker 镜像）时填它的地址，例如 <code>http://127.0.0.1:3001</code>。</span>
+          </label>
+          <div class="actions">
+            <button class="btn primary" data-action="substore-save">保存并打开</button>
+            ${url ? `<button class="btn" data-action="substore-cancel">取消</button>` : ""}
+          </div>
+        </div>`;
+      return;
+    }
+    const { backend } = app.index.settings.subStore;
+    els.subStoreBar.innerHTML = `
+      <strong>Sub-Store</strong>
+      <span class="muted mono ellipsis" title="${esc(backend)}">${esc(backend)}</span>
+      <span class="spacer"></span>
+      <button class="btn small" data-action="substore-reload">${icon("refresh")}刷新</button>
+      <button class="btn small" data-action="substore-open">${icon("external")}在浏览器打开</button>
+      <button class="btn small" data-action="substore-edit">设置</button>
+    `;
+    if (app.subStoreLoaded !== url) {
+      app.subStoreLoaded = url;
+      els.subStoreFrame.src = url;
+    }
+  }
+
+  function saveSubStore() {
+    let backend = document.getElementById("subStoreBackend")?.value.trim() || "";
+    let frontend = document.getElementById("subStoreFrontend")?.value.trim() || "";
+    // Sub-Store's copy button gives <frontend>/?api=<backend>.
+    try {
+      const link = new URL(backend);
+      const api = link.searchParams.get("api");
+      if (api) {
+        backend = api.trim();
+        if (!frontend) frontend = `${link.origin}${link.pathname}`;
+      }
+    } catch (error) {
+      // Validated below.
+    }
+    backend = backend.replace(/\/+$/, "");
+    frontend = frontend.replace(/\/+$/, "");
+    if (frontend === SUB_STORE_FRONTEND) frontend = "";
+    if (!/^https?:\/\/[^/]/i.test(backend)) return toast("请填写 http(s):// 开头的 Sub-Store 后端地址");
+    if (frontend && !/^https?:\/\/[^/]/i.test(frontend)) return toast("前端地址需以 http(s):// 开头");
+    app.index.settings.subStore = { backend, frontend };
+    app.subStoreEditing = false;
+    saveIndex();
+    render();
+  }
+
+  // ---- theme ---------------------------------------------------------------
+
+  function darkQuery() {
+    return window.matchMedia("(prefers-color-scheme: dark)");
+  }
+
+  function resolvedTheme() {
+    const theme = app.index.settings.theme;
+    if (theme === "dark" || theme === "light") return theme;
+    return darkQuery().matches ? "dark" : "light";
+  }
+
+  function readThemeCache() {
+    darkQuery().addEventListener("change", () => {
+      if (app.index.settings.theme === "system") applyTheme("system");
+    });
+    try {
+      return localStorage.getItem(THEME_CACHE_KEY) || "system";
+    } catch (error) {
+      return "system";
+    }
+  }
+
+  // The page, the native title bar (which also sets the webview's
+  // prefers-color-scheme, so the Sub-Store frontend can follow) and the
+  // embedded workshop.
+  function applyTheme(theme) {
+    if (!THEMES[theme]) theme = "system";
+    app.index.settings.theme = theme;
+    try {
+      localStorage.setItem(THEME_CACHE_KEY, theme);
+    } catch (error) {
+      // Only a cache.
+    }
+    tauri.window?.getCurrentWindow?.().setTheme(theme === "system" ? null : theme).catch(() => {});
+    document.documentElement.dataset.theme = resolvedTheme();
+    els.workshopFrame.contentWindow?.__SINGBOX_WORKSHOP__?.themeChanged?.();
   }
 
   function renderSettings() {
@@ -1408,8 +1665,14 @@
       ${pageHead("设置", "")}
       <section class="card settings">
         <h2>应用</h2>
+        <div class="setting-row">
+          <div><strong>外观</strong><span>深色模式同时作用于窗口标题栏、内嵌的配置工坊和 Sub-Store；跟随系统时随 Windows 的应用主题切换。</span></div>
+          <div class="segmented small">
+            ${Object.entries(THEMES).map(([value, label]) => `<button class="${settings.theme === value ? "active" : ""}" data-action="set-theme" data-id="${value}">${esc(label)}</button>`).join("")}
+          </div>
+        </div>
         ${settingRow("autoConnect", "启动时自动连接", "打开客户端后用当前配置文件启动内核。", settings.autoConnect)}
-        ${settingRow("autoReload", "配置变更时自动重载", "当前配置在工坊中被修改、远程更新或快捷开关变化时，自动 sing-box check 并重启内核；校验失败不会影响正在运行的内核。", settings.autoReload)}
+        ${settingRow("autoReload", "配置变更时自动重载", "远程更新或快捷开关变化时，自动 sing-box check 并重启内核；工坊中的修改在离开工坊页时一并应用。校验失败不会影响正在运行的内核。", settings.autoReload)}
         <div class="setting-row"><div><strong>关闭窗口</strong><span>关闭主窗口只隐藏到托盘，内核继续运行；从托盘菜单退出。</span></div></div>
       </section>
       <section class="card settings">

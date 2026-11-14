@@ -55,7 +55,7 @@
             <strong>默认防火墙采用最小干预</strong>
             <p>只启用 BT/PT、木马/后门和 VPN 隧道三类高风险端口。TCP/UDP 80/443、DNS、NTP、QUIC、STUN/TURN、语音和游戏端口不会被默认加入。VPN 分类可能影响合法 VPN 客户端，因此可以独立关闭。</p>
           </div>
-          <p>推荐顺序为：sniff → DNS hijack → NTP → DoH/DoT/mDNS、QUIC、STUN 处理 → 私有/Fake-IP → 用户规则 → 高危端口防火墙 → route-options → resolve → final。只有明确需要无条件拒绝时才把防火墙切到用户规则之前。</p>
+          <p>推荐顺序为：sniff → DNS hijack → STUN/DTLS 防护 → NTP → DoH/DoT/mDNS、QUIC 处理 → 私有/模式/Fake-IP → 用户规则 → 高危端口防火墙 → route-options → resolve → final。全局端口防火墙位于普通用户规则之前。</p>
         `,
       },
       {
@@ -460,7 +460,7 @@
                 <tr><td>远程规则集下载失败导致退出</td><td>启动阶段访问 GitHub/CDN 失败，或下载连接走了错误代理。</td><td>停用该 remote 规则集，或检查 http_client、DNS 和代理节点。</td></tr>
                 <tr><td>DNS rule server 不存在</td><td>规则引用了未生成或被关闭的 DNS tag。</td><td>核对 <code>server</code>、<code>final</code>、<code>domain_resolver</code>。</td></tr>
                 <tr><td><code>match_response</code> 不生效</td><td>前面没有顶层 <code>evaluate</code>，或 evaluate 被更早的 route/reject 截断。</td><td>把 evaluate 放在响应规则之前，并检查规则顺序。</td></tr>
-                <tr><td>浏览器正常、游戏网络错误</td><td>游戏不使用系统 HTTP 代理、依赖 UDP，或不兼容 Fake-IP。</td><td>使用 TUN；检查 UDP、endpoint-independent NAT，并将游戏放入真实解析/Fake-IP 过滤规则。</td></tr>
+                <tr><td>浏览器正常、游戏网络错误</td><td>游戏不使用系统 HTTP 代理、依赖 UDP，或不兼容 Fake-IP。</td><td>使用真实解析并检查游戏分流；强制代理的 STUN/DTLS 需验证节点 UDP 和 NAT。1.14+ 使用 udp_mapping / udp_filtering，旧 endpoint_independent_nat 已无效。</td></tr>
                 <tr><td>出现 Failed to fetch</td><td>WebUI 抓订阅受 CORS 限制，或远程资源无法访问。</td><td>区分浏览器 CORS 与 sing-box 运行日志，必要时粘贴内容导入。</td></tr>
               </tbody>
             </table>
@@ -476,6 +476,8 @@
           <p>国内域名通过直连 DoH 获取国内 CDN，其他 A/AAAA 默认返回 Fake-IP；拒绝非地址查询、已知 DoH/HTTPDNS、DoT、mDNS、STUN/DTLS 和 QUIC。适合浏览器与隐私优先场景，但可能影响游戏、语音和依赖 SRV/TXT/HTTPS 记录的应用。预设默认使用 remote 规则集，并通过 DNS-PROXY 下载。</p>
           <h4>游戏兼容预设</h4>
           <p>关闭 Fake-IP，国内域名使用直连 DoH，其余域名通过代理 DoH 返回真实 IP；保留 SVCB、HTTPS、TXT、SRV 等查询，并把 STUN/DTLS 强制路由到不含 DIRECT 的 DNS-PROXY。它不依赖完整游戏域名列表，但要求代理节点支持 UDP。预设默认使用 remote 规则集，避免缺少本地 SRS 时启动失败。</p>
+          <h4>游戏优化2.0 预设</h4>
+          <p>STUN/DTLS 优先强制送往 DNS-PROXY，普通游戏流量继续遵循已有分流；保留真实 IP 解析、QUIC 和用户规则之后的高危端口拦截。清除内置 DNS 查询的 ECS，路由出口缺失时拒绝连接，空分组不回退直连。无需填写游戏或加速器名单；节点需要支持 UDP，依赖 STUN/DTLS 的游戏或语音仍可能受代理连通性影响。</p>
           <h4>自定义预设库</h4>
           <p>DNS 页可以把当前 DNS/TUN 联动设置保存为自定义预设，并按名称、说明、Fake-IP、STUN 等特征搜索。单个预设或全部自定义预设可导出为 JSON 后在其他浏览器导入。预设文件不会包含节点、订阅或代理密码，但会携带所引用规则集的描述，方便恢复 DNS 架构。</p>
           <h4>remote 规则集</h4>

@@ -22,6 +22,11 @@
   --amber: #946000;
   --amber-soft: #fdf8ec;
   --green: #1d7a4c;
+  --blue-soft: #e7f0fa;
+  --amber-line: #f0d9a4;
+  --amber-tag: #fdf3dc;
+  --red-line: #efc6c6;
+  --toast: #132024;
   --ring: 0 0 0 3px rgba(15, 118, 110, 0.18);
   --shadow: 0 1px 2px rgba(16, 32, 36, 0.05), 0 6px 20px rgba(16, 32, 36, 0.06);
   --radius: 10px;
@@ -32,6 +37,41 @@
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
+
+/* Dark theme: client.js sets data-theme from the 外观 setting. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1416;
+  --surface: #161e21;
+  --surface-soft: #1b2427;
+  --surface-strong: #232e32;
+  --ink: #e2eaeb;
+  --ink-soft: #b2c0c3;
+  --muted: #7d8e92;
+  --line: #263236;
+  --line-strong: #36464b;
+  --accent: #148f81;
+  --accent-strong: #5cc9bb;
+  --accent-soft: rgba(42, 178, 160, 0.16);
+  --accent-faint: rgba(42, 178, 160, 0.07);
+  --blue: #74aee9;
+  --red: #f07a7a;
+  --red-soft: rgba(240, 122, 122, 0.12);
+  --amber: #e2b453;
+  --amber-soft: rgba(226, 180, 83, 0.1);
+  --green: #52c48c;
+  --blue-soft: rgba(116, 174, 233, 0.14);
+  --amber-line: rgba(226, 180, 83, 0.3);
+  --amber-tag: rgba(226, 180, 83, 0.16);
+  --red-line: rgba(240, 122, 122, 0.3);
+  --toast: #2a373b;
+  --ring: 0 0 0 3px rgba(42, 178, 160, 0.28);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 20px rgba(0, 0, 0, 0.25);
+}
+:root[data-theme="dark"] .btn.primary:hover:not(:disabled) { background: #11a493; }
+:root[data-theme="dark"] .brand-mark { background: linear-gradient(135deg, #14a090, #0b5f58); }
+:root[data-theme="dark"] .switch::after { background: #e8eeef; }
+:root[data-theme="dark"] .dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -125,11 +165,11 @@ textarea.code { width: 100%; font-family: var(--mono); font-size: 12.5px; line-h
 
 .tag { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--surface-strong); color: var(--ink-soft); font-size: 12px; font-weight: 650; white-space: nowrap; }
 .tag.on, .tag.kind-workshop { background: var(--accent-soft); color: var(--accent-strong); }
-.tag.kind-remote { background: #e7f0fa; color: var(--blue); }
+.tag.kind-remote { background: var(--blue-soft); color: var(--blue); }
 
 .alert { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 12px 14px; border-radius: var(--radius-sm); font-size: 13px; }
-.alert.warn { border: 1px solid #f0d9a4; background: var(--amber-soft); color: var(--amber); }
-.alert.error { border: 1px solid #efc6c6; background: var(--red-soft); color: var(--red); }
+.alert.warn { border: 1px solid var(--amber-line); background: var(--amber-soft); color: var(--amber); }
+.alert.error { border: 1px solid var(--red-line); background: var(--red-soft); color: var(--red); }
 .alert pre { flex: 1 1 auto; margin: 0; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-all; }
 
 /* ---------- Overview ---------- */
@@ -230,6 +270,10 @@ label.switch-row, label.setting-row { cursor: pointer; }
 .workshop-empty { display: grid; gap: 10px; justify-items: start; max-width: 640px; padding: 40px 12px; }
 .workshop-empty h1 { font-size: 22px; }
 .workshop-empty p { color: var(--ink-soft); line-height: 1.7; }
+.workshop-bar .ellipsis { min-width: 0; }
+.workshop-empty .wide-field { width: 100%; font-weight: 600; }
+.workshop-empty .wide-field input { width: 100%; font-weight: 400; }
+.workshop-empty .wide-field span { font-weight: 400; line-height: 1.6; }
 .workshop-bar:has(.workshop-empty) { flex: 1 1 auto; align-items: flex-start; border-bottom: 0; background: none; }
 
 /* ---------- Settings ---------- */
@@ -241,7 +285,7 @@ label.switch-row, label.setting-row { cursor: pointer; }
 
 /* ---------- Dialog & toast ---------- */
 
-.dialog { width: min(520px, calc(100vw - 40px)); padding: 0; border: 0; border-radius: 12px; box-shadow: 0 24px 60px rgba(16, 32, 36, 0.28); }
+.dialog { width: min(520px, calc(100vw - 40px)); padding: 0; border: 0; border-radius: 12px; background: var(--surface); color: var(--ink); box-shadow: 0 24px 60px rgba(16, 32, 36, 0.28); }
 .dialog::backdrop { background: rgba(16, 32, 36, 0.35); }
 .dialog:has(.wide) { width: min(980px, calc(100vw - 40px)); }
 .dialog-body { display: grid; gap: 14px; padding: 22px; }
@@ -257,7 +301,7 @@ textarea.editor { height: 60vh; resize: none; }
 .editor-message { min-height: 18px; color: var(--green); font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
 .editor-message.error { color: var(--red); }
 
-.toast { position: fixed; right: 24px; bottom: 24px; z-index: 1000; max-width: 460px; padding: 11px 16px; border-radius: var(--radius-sm); background: #132024; color: #fff; font-size: 13px; box-shadow: 0 10px 30px rgba(16, 32, 36, 0.3); }
+.toast { position: fixed; right: 24px; bottom: 24px; z-index: 1000; max-width: 460px; padding: 11px 16px; border-radius: var(--radius-sm); background: var(--toast); color: #fff; font-size: 13px; box-shadow: 0 10px 30px rgba(16, 32, 36, 0.3); }
 
 @media (max-width: 1180px) {
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -267,9 +311,9 @@ textarea.editor { height: 60vh; resize: none; }
 
 /* ---------- Core versions, deprecations ---------- */
 
-.tag.pre { background: #fdf3dc; color: var(--amber); }
+.tag.pre { background: var(--amber-tag); color: var(--amber); }
 code { padding: 1px 5px; border-radius: 4px; background: var(--surface-strong); font-family: var(--mono); font-size: 12px; }
-.note { margin: 4px 0 8px; padding: 10px 12px; border: 1px solid #f0d9a4; border-radius: var(--radius-sm); background: var(--amber-soft); color: var(--amber); font-size: 12.5px; line-height: 1.6; }
+.note { margin: 4px 0 8px; padding: 10px 12px; border: 1px solid var(--amber-line); border-radius: var(--radius-sm); background: var(--amber-soft); color: var(--amber); font-size: 12.5px; line-height: 1.6; }
 .alert-body { display: grid; flex: 1 1 auto; gap: 8px; min-width: 0; }
 .alert-body p { color: var(--ink-soft); line-height: 1.6; }
 .alert > .actions { flex: 0 0 auto; }

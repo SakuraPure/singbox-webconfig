@@ -100,9 +100,12 @@ mod imp {
 
     /// Start a new elevated copy of this app. The new copy waits for this
     /// process to exit before taking the single-instance lock.
-    pub fn relaunch_elevated() -> Result<(), String> {
+    pub fn relaunch_elevated(connect: bool) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-        let args = format!("--wait-pid={}", std::process::id());
+        let mut args = format!("--wait-pid={}", std::process::id());
+        if connect {
+            args.push_str(" --connect");
+        }
         let verb = wide(std::ffi::OsStr::new("runas"));
         let file = wide(exe.as_os_str());
         let params = wide(std::ffi::OsStr::new(&args));
@@ -147,7 +150,7 @@ mod imp {
     pub fn is_elevated() -> bool {
         false
     }
-    pub fn relaunch_elevated() -> Result<(), String> {
+    pub fn relaunch_elevated(_connect: bool) -> Result<(), String> {
         Err("仅支持 Windows".into())
     }
     pub fn wait_for_pid(_pid: u32, _timeout_ms: u32) {}

@@ -6,12 +6,17 @@ mod platform;
 mod profiles;
 mod tray;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 use kernel::{Kernel, Status};
+
+/// Set by `--connect` (an elevated relaunch made to start TUN); the UI
+/// takes it once at boot.
+static CONNECT_ON_LAUNCH: AtomicBool = AtomicBool::new(false);
 
 /// Kernel work (process spawn, `sing-box check`, HTTP) blocks, so keep it
 /// off both the main thread and the async runtime workers.
@@ -135,9 +140,9 @@ async fn http_fetch(request: clash::FetchRequest) -> Result<clash::FetchResponse
 }
 
 #[tauri::command]
-async fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
+async fn relaunch_as_admin(app: AppHandle, connect: bool) -> Result<(), String> {
     blocking(app.clone(), move |kernel| {
-        platform::relaunch_elevated()?;
+        platform::relaunch_elevated(connect)?;
         kernel.stop();
         app.exit(0);
         Ok(())
@@ -146,9 +151,33 @@ async fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn take_launch_connect() -> bool {
+    CONNECT_ON_LAUNCH.swap(false, Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn tray_sync(app: AppHandle, state: tray::TrayState) {
+    app.state::<tray::Tray>().sync(&app, state);
+}
+
+#[tauri::command]
+fn show_window(app: AppHandle) {
+    tray::show_main(&app);
+}
+
+#[tauri::command]
 fn open_data_dir(kernel: tauri::State<'_, Kernel>) -> Result<(), String> {
     let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
     std::process::Command::new(program).arg(kernel.data_dir()).spawn().map(|_| ()).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("只能打开 http(s) 链接".into());
+    }
+    let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
+    std::process::Command::new(program).arg(url).spawn().map(|_| ()).map_err(|error| error.to_string())
 }
 
 fn main() {
@@ -157,6 +186,7 @@ fn main() {
     if let Some(pid) = std::env::args().find_map(|arg| arg.strip_prefix("--wait-pid=").and_then(|v| v.parse().ok())) {
         platform::wait_for_pid(pid, 15_000);
     }
+    CONNECT_ON_LAUNCH.store(std::env::args().any(|arg| arg == "--connect"), Ordering::SeqCst);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_main(app)))
@@ -198,7 +228,11 @@ fn main() {
             clash_request,
             http_fetch,
             relaunch_as_admin,
+            take_launch_connect,
+            tray_sync,
+            show_window,
             open_data_dir,
+            open_url,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build app")
