@@ -879,6 +879,46 @@ const cleanedDnsGroup = api.buildConfig().outbounds.find((outbound) => outbound.
 if (cleanedDnsGroup?.outbounds.includes("nested-direct-test") || cleanedDnsGroup?.default === "nested-direct-test") {
   throw new Error("Expected preset to remove nested DIRECT paths and repair default DNS selection");
 }
+// sing-box only resolves outbound references at start (`check` passes), so an
+// empty group must also vanish from every group that lists it, transitively.
+const danglingOutboundRefs = (config) => {
+  const tags = new Set(config.outbounds.map((outbound) => outbound.tag));
+  const refs = [
+    ...config.outbounds.flatMap((outbound) => [...(outbound.outbounds || []), ...(outbound.detour ? [outbound.detour] : [])].map((tag) => [`outbound ${outbound.tag}`, tag])),
+    ...config.route.rules.filter((rule) => rule.outbound).map((rule) => ["route rule", rule.outbound]),
+    ...(config.route.final ? [["route.final", config.route.final]] : []),
+    ...(config.dns?.servers || []).filter((server) => server.detour).map((server) => [`dns ${server.tag}`, server.detour]),
+    ...(config.http_clients || []).filter((client) => client.detour).map((client) => [`http_client ${client.tag}`, client.detour]),
+    ...(config.ntp?.detour ? [["ntp", config.ntp.detour]] : []),
+  ];
+  return refs.filter(([, tag]) => !tags.has(tag)).map(([from, tag]) => `${from} -> ${tag}`);
+};
+const failClosedNode = api.getState().nodes.find((node) => node.type !== "shadowtls").tag;
+api.replaceGroups([
+  ...api.getState().groups,
+  { tag: "emptied", type: "selector", members: ["gone-node"], allowDirectFallback: true, enabled: true },
+  { tag: "only-emptied", type: "selector", members: ["emptied"], allowDirectFallback: true, enabled: true },
+  { tag: "mixed-parent", type: "selector", members: ["emptied", "only-emptied", failClosedNode], default: "emptied", enabled: true },
+]);
+api.updateSettings({ finalOutbound: "only-emptied" });
+const prunedConfig = api.buildConfig();
+const prunedParent = prunedConfig.outbounds.find((outbound) => outbound.tag === "mixed-parent");
+if (prunedConfig.outbounds.some((outbound) => ["emptied", "only-emptied"].includes(outbound.tag)) ||
+    JSON.stringify(prunedParent?.outbounds) !== JSON.stringify([failClosedNode]) || "default" in prunedParent) {
+  throw new Error(`Expected empty groups to be pruned transitively from parent groups: ${JSON.stringify(prunedParent)}`);
+}
+if (prunedConfig.route.final || prunedConfig.route.rules.at(-1).action !== "reject") {
+  throw new Error("Expected a final outbound that pruned to nothing to reject instead of turning DIRECT");
+}
+for (const config of [prunedConfig, directGamingConfig]) {
+  const dangling = danglingOutboundRefs(config);
+  if (dangling.length) throw new Error(`Expected every outbound reference to resolve: ${dangling.join(", ")}`);
+}
+const prunedWarnings = api.validateConfig(prunedConfig);
+if (!prunedWarnings.some((warning) => warning.includes("分流组 emptied 没有可用成员")) ||
+    !prunedWarnings.some((warning) => warning.includes("分流组 mixed-parent 引用了不存在的成员 only-emptied"))) {
+  throw new Error(`Expected warnings for pruned groups and members: ${prunedWarnings.join(" | ")}`);
+}
 api.replaceGroups([{ tag: "empty-protected", type: "selector", members: [], allowDirectFallback: true, enabled: true }]);
 if (api.buildConfig().outbounds.some((outbound) => outbound.tag === "empty-protected")) {
   throw new Error("Expected fail-closed empty groups not to acquire DIRECT fallback");

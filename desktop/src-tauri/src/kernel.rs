@@ -436,7 +436,8 @@ impl Kernel {
 
     /// Validate `config` with `sing-box check`, store it, and restart the
     /// core when it is running (or when `start` is set). An invalid config
-    /// never replaces the stored one and never stops a running core.
+    /// never replaces the stored one and never stops a running core; one that
+    /// passes check but fails to start is rolled back to the running config.
     pub fn apply(&self, config: &str, start: bool) -> Result<Status, String> {
         let _op = lock(&self.op);
         let core = self.core_or_error()?;
@@ -457,12 +458,25 @@ impl Kernel {
             let _ = fs::remove_file(&pending);
             return Err(ELEVATION_REQUIRED.into());
         }
+        let previous = if running { fs::read_to_string(self.config_path()).ok() } else { None };
         fs::rename(&pending, self.config_path()).map_err(|error| error.to_string())?;
         self.log("[desktop] 配置校验通过，已保存");
 
         if running || start {
             self.stop_locked();
-            self.start_locked(&core)?;
+            if let Err(error) = self.start_locked(&core) {
+                // `sing-box check` neither resolves outbound dependencies nor
+                // binds ports, so a checked config can still fail to start.
+                // Bring back the config that was running rather than leave
+                // the user offline.
+                let Some(previous) = previous else { return Err(error) };
+                if let Err(restore) = fs::write(self.config_path(), previous).map_err(|e| e.to_string()).and_then(|()| self.start_locked(&core)) {
+                    self.log(format!("[desktop] 恢复上一份配置失败：{restore}"));
+                    return Err(error);
+                }
+                self.log("[desktop] 新配置启动失败，已恢复并重启上一份配置");
+                return Err(format!("{error}\n\n已恢复并重启上一份配置，内核仍按原配置运行。"));
+            }
         } else {
             self.emit_status();
         }

@@ -2756,6 +2756,7 @@
   }
 
   function buildConfig() {
+    const outbounds = buildOutbounds();
     const config = {
       log: {
         level: state.settings.logLevel || "info",
@@ -2763,8 +2764,8 @@
       },
       http_clients: buildHttpClients(),
       inbounds: buildInbounds(),
-      outbounds: buildOutbounds(),
-      route: buildRoute(),
+      outbounds,
+      route: buildRoute(new Set(outbounds.map((outbound) => outbound.tag))),
       services: buildServices(),
     };
 
@@ -2847,10 +2848,22 @@
       { type: "direct", tag: "DIRECT" },
     ];
 
-    const groupOutbounds = state.groups
-      .filter((group) => group.enabled)
-      .map(groupToOutbound)
-      .filter(Boolean);
+    // A group with no usable member is skipped, which can leave groups that
+    // list it empty as well. Settle which groups exist first, so no member
+    // points at a skipped group: sing-box would refuse to start
+    // ("dependency not found"), and `sing-box check` does not catch it.
+    const groups = state.groups.filter((group) => group.enabled);
+    const emitted = new Set([...nodeOutbounds, ...fixedOutbounds].map((outbound) => outbound.tag));
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const group of groups) {
+        if (!emitted.has(group.tag) && resolveGroupMembers(group).some((tag) => tag !== group.tag && emitted.has(tag))) {
+          emitted.add(group.tag);
+          changed = true;
+        }
+      }
+    }
+    const groupOutbounds = groups.map((group) => groupToOutbound(group, emitted)).filter(Boolean);
 
     return [...nodeOutbounds, ...fixedOutbounds, ...groupOutbounds];
   }
@@ -2868,7 +2881,7 @@
     return [...clients.values()];
   }
 
-  function buildRoute() {
+  function buildRoute(availableOutbounds) {
     const rules = [];
     const inbounds = enabledInboundTags();
 
@@ -2971,14 +2984,13 @@
     };
 
     if (state.settings.failClosed) {
-      const available = new Set(buildOutbounds().map((outbound) => outbound.tag));
       for (const rule of rules) {
-        if (rule.action === "route" && !available.has(rule.outbound)) {
+        if (rule.action === "route" && !availableOutbounds.has(rule.outbound)) {
           rule.action = "reject";
           delete rule.outbound;
         }
       }
-      if (!available.has(route.final)) {
+      if (!availableOutbounds.has(route.final)) {
         delete route.final;
         rules.push({ action: "reject" });
       }
@@ -3642,8 +3654,8 @@
     return transport;
   }
 
-  function groupToOutbound(group) {
-    const outbounds = unique(resolveGroupMembers(group).filter((tag) => tag && tag !== group.tag));
+  function groupToOutbound(group, emitted) {
+    const outbounds = unique(resolveGroupMembers(group).filter((tag) => tag && tag !== group.tag && emitted.has(tag)));
     if (!outbounds.length) return null;
 
     const outbound = {
@@ -3849,14 +3861,16 @@
       }
     }
 
+    // Judged against the generated outbounds: a group whose members are all
+    // missing or skipped is itself skipped, and dropped from other groups.
     for (const group of state.groups.filter((item) => item.enabled)) {
-      const members = resolveGroupMembers(group);
-      if (!members.length) {
-        warnings.push(`分流组 ${group.tag} 没有成员，生成时会被跳过。`);
+      if (!targetTags.has(group.tag)) {
+        warnings.push(`分流组 ${group.tag} 没有可用成员，生成时会被跳过。`);
+        continue;
       }
-      for (const member of members) {
-        if (!targetTags.has(member) && !state.groups.some((item) => item.enabled && item.tag === member)) {
-          warnings.push(`分流组 ${group.tag} 引用了不存在的成员 ${member}。`);
+      for (const member of resolveGroupMembers(group)) {
+        if (member !== group.tag && !targetTags.has(member)) {
+          warnings.push(`分流组 ${group.tag} 引用了不存在的成员 ${member}（或该分组没有可用成员），生成时已去掉。`);
         }
       }
     }
@@ -3948,7 +3962,7 @@
           warnings.push(`DNS server ${server.tag || server.type} 的 domain_resolver ${server.domain_resolver} 不存在。`);
         }
         if (server.detour && !targetTags.has(server.detour)) {
-          warnings.push(`DNS server ${server.tag || server.type} 的 detour ${server.detour} 不存在。`);
+          warnings.push(`DNS server ${server.tag || server.type} 的 detour ${server.detour} 不存在或没有可用成员，sing-box 将无法启动。`);
         } else if (server.detour && outboundMayUseDirect(server.detour)) {
           warnings.push(`DNS server ${server.tag || server.type} 的 detour ${server.detour} 包含 DIRECT 路径，可能造成 DNS 泄露。`);
         }
@@ -3972,7 +3986,7 @@
 
     for (const client of config.http_clients || []) {
       if (client.detour && !targetTags.has(client.detour)) {
-        warnings.push(`HTTP client ${client.tag || "未命名"} 的 detour ${client.detour} 不存在。`);
+        warnings.push(`HTTP client ${client.tag || "未命名"} 的 detour ${client.detour} 不存在或没有可用成员，sing-box 将无法启动。`);
       } else if (client.detour && outboundMayUseDirect(client.detour)) {
         warnings.push(`HTTP client ${client.tag || "未命名"} 的 detour ${client.detour} 包含 DIRECT 路径。`);
       }
@@ -3993,7 +4007,7 @@
       warnings.push(`NTP 路由出站 ${state.settings.ntpRouteOutbound || "未设置"} 不存在。`);
     }
     if (config.ntp?.detour && !targetTags.has(config.ntp.detour)) {
-      warnings.push(`NTP detour ${config.ntp.detour} 不存在。`);
+      warnings.push(`NTP detour ${config.ntp.detour} 不存在或没有可用成员，sing-box 将无法启动。`);
     }
     if (config.ntp?.domain_resolver && config.dns && !(config.dns.servers || []).some((server) => server.tag === config.ntp.domain_resolver)) {
       warnings.push(`NTP domain_resolver ${config.ntp.domain_resolver} 不存在。`);

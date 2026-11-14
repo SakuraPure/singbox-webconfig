@@ -89,6 +89,8 @@
     workshopTimers: new Map(),
     saveTimer: null,
     workshopPending: new Map(),
+    // Profile id -> the save chain still writing it (see saveWorkshopProfile).
+    workshopSaving: new Map(),
     deprecations: new Map(),
     // Sub-Store page: URL loaded in the frame, and whether the form is open.
     subStoreLoaded: "",
@@ -143,11 +145,14 @@
     };
   }
 
+  // Write out debounced workshop edits now and wait for saves already in
+  // flight, so whatever reads the profile next sees the latest workshop state.
   async function flushWorkshopSaves() {
     const pending = [...app.workshopPending.entries()];
     app.workshopPending.clear();
     pending.forEach(([id]) => clearTimeout(app.workshopTimers.get(id)));
-    await Promise.all(pending.map(([id, json]) => saveWorkshopProfile(id, json, false)));
+    pending.forEach(([id, json]) => saveWorkshopProfile(id, json, false));
+    await Promise.all(app.workshopSaving.values());
   }
 
   // Tell the loaded workshop that the core changed, and persist whatever it
@@ -157,7 +162,18 @@
     await flushWorkshopSaves();
   }
 
-  async function saveWorkshopProfile(id, json, reload = true) {
+  // Saves of one profile run one at a time: they share the profile's temp
+  // file on disk, and flushWorkshopSaves waits on the chain.
+  function saveWorkshopProfile(id, json, reload = true) {
+    const saving = (app.workshopSaving.get(id) || Promise.resolve()).then(() => writeWorkshopProfile(id, json, reload));
+    app.workshopSaving.set(id, saving);
+    saving.then(() => {
+      if (app.workshopSaving.get(id) === saving) app.workshopSaving.delete(id);
+    });
+    return saving;
+  }
+
+  async function writeWorkshopProfile(id, json, reload) {
     const profile = profileById(id);
     if (!profile) return;
     try {
@@ -392,6 +408,8 @@
     app.error = "";
     render();
     try {
+      // Workshop edits are saved after a 400 ms debounce; apply the latest.
+      await flushWorkshopSaves();
       const json = await effectiveConfigJson(selectedProfile());
       if (!force && !start && app.status?.running && json === app.lastApplied) {
         app.workshopUnapplied = false;
@@ -689,7 +707,11 @@
       const leavingWorkshop = app.view === "workshop" && target.dataset.view !== "workshop";
       app.view = target.dataset.view;
       render();
-      if (leavingWorkshop && app.workshopUnapplied && app.index.settings.autoReload) applyActive(false);
+      // The edit that blurred on this click is still in its save debounce,
+      // so workshopUnapplied alone would miss it.
+      const selected = app.index.selected;
+      const workshopEdited = app.workshopUnapplied || app.workshopPending.has(selected) || app.workshopSaving.has(selected);
+      if (leavingWorkshop && workshopEdited && app.status?.running && app.index.settings.autoReload) applyActive(false);
       if (app.view === "groups") refreshRuntime();
       if (app.view === "connections") pollConnections();
       if (app.view === "settings") loadCores();

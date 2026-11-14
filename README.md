@@ -56,7 +56,7 @@ node smoke-test.mjs
 - DNS 页「IPv6 DNS 查询」可选正常解析、拒绝（`{ "ip_version": 6, "action": "reject" }`，回 REFUSED）或返回空记录（`{ "ip_version": 6, "action": "predefined", "rcode": "NOERROR" }`，应用拿到空 AAAA 后直接用 IPv4）。规则位于 DNS 规则最前；旧状态与 DNS 预设中的 `dnsRejectIpv6` 会自动迁移为「拒绝」。
 - 严格预设以 Fake-IP 为默认地址解析并拒绝 STUN/DTLS；游戏预设关闭 Fake-IP、使用代理 DoH 返回真实 IP，并把 STUN/DTLS 强制送往不含 DIRECT 的 `DNS-PROXY`。
 - 新增“游戏优化2.0”（内部 ID 保持 `gaming_direct` 以兼容已有引用）：STUN/DTLS 优先强制送往 `DNS-PROXY`，普通游戏流量继续遵循用户分流规则和最终出站。保留真实 IP 解析、QUIC 和用户规则之后的高危端口拦截；无需填写游戏或加速器名单。代理节点需要支持 UDP，依赖 STUN/DTLS 的游戏或语音仍可能受节点连通性影响。
-- 新预设清除内置 DNS 查询的 ECS；缺失的路由出口生成拒绝动作，最终出口缺失时添加兜底拒绝规则，空分组不回退 DIRECT。显式直连规则和 Direct 模式仍有效。应用内置预设会清理 DNS-PROXY 的嵌套直连、缺失或循环分组路径。
+- 新预设清除内置 DNS 查询的 ECS；缺失的路由出口生成拒绝动作，最终出口缺失时添加兜底拒绝规则，空分组不回退 DIRECT。没有可用成员的分组会被跳过，并逐层从引用它的分组里去掉，指向它的路由规则同样改为拒绝，避免 sing-box 启动时报 `dependency not found`（`sing-box check` 不检查这一点）；DNS 服务器、规则集下载和 NTP 的 detour 无法改成拒绝，指向这类分组时预览会提示「sing-box 将无法启动」。显式直连规则和 Direct 模式仍有效。应用内置预设会清理 DNS-PROXY 的嵌套直连、缺失或循环分组路径。
 - STUN 防护不再依赖普通嗅探开关，并优先于 NTP 直连；STUN 端口列表留空可关闭端口兜底。UDP NAT 使用 1.14+ 的 `udp_mapping` / `udp_filtering`，不再输出无效的 `endpoint_independent_nat`。
 - 严格和游戏预设会自动添加所需 remote 规则集，并通过 `DNS-PROXY` 下载；用户在规则页改成 local 或 inline 后，生成配置会严格遵循新类型。
 - DNS 页可配置 DoT/mDNS 端口、已知 DoH/HTTPDNS 规则集、STUN 常用端口及规则集下载 HTTP client 的 detour。
