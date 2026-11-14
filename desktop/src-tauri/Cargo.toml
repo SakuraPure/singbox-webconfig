@@ -1,6 +1,6 @@
 [package]
 name = "sarrange"
-version = "0.2.0"
+version = "0.2.1"
 description = "Sarrange：使用官方 sing-box 内核的桌面客户端"
 edition = "2021"
 
