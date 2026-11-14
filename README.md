@@ -117,7 +117,7 @@ pnpm dev      # 组装 desktop/dist（客户端界面 + workshop/ 下的工坊�
 pnpm build    # 生成 NSIS 安装包，内核随包安装到 core\sing-box.exe
 ```
 
-打包内置的内核由 `scripts/fetch-core.mjs` 从 SagerNet/sing-box 的 GitHub Releases 下载（已存在则跳过，`--force` 重新下载，`--alpha` 取最新测试版，传版本号如 `1.14.4` 可固定版本）；运行时也可以在设置页下载其他版本或指定 `sing-box.exe` 路径。
+安装包在 `core\` 下随内核附带 sing-box 发布包中的 `LICENSE`（GPL-3.0 声明）和 GPL-3.0 全文 `GPL-3.0.txt`（取自 `desktop/licenses/`）。打包内置的内核由 `scripts/fetch-core.mjs` 从 SagerNet/sing-box 的 GitHub Releases 下载，同时取出该版本的 `LICENSE`（已存在则跳过，`--force` 重新下载，`--alpha` 取最新测试版，传版本号如 `1.14.4` 可固定版本）；运行时也可以在设置页下载其他版本或指定 `sing-box.exe` 路径。
 
 ## 参考
 
