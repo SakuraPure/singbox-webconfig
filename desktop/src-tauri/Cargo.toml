@@ -1,7 +1,7 @@
 [package]
-name = "singbox-workshop"
+name = "sarrange"
 version = "0.1.0"
-description = "sing-box 配置工坊桌面客户端"
+description = "Sarrange：使用官方 sing-box 内核的桌面客户端"
 edition = "2021"
 
 [build-dependencies]

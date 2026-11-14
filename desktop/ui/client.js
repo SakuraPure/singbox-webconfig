@@ -1,4 +1,4 @@
-// sing-box 工坊客户端 UI. Runs inside the Tauri shell (desktop/src-tauri),
+// Sarrange client UI. Runs inside the Tauri shell (desktop/src-tauri),
 // which owns the core process. The config workshop is embedded as one
 // feature: a "工坊" profile is edited in it and reloaded live.
 (function () {
@@ -1738,7 +1738,7 @@
       </section>
       <section class="card settings">
         <h2>关于</h2>
-        <div class="setting-row"><div><strong>sing-box 工坊客户端 0.1.0</strong><span>运行官方 sing-box 内核，内置配置工坊。非 SagerNet 官方客户端。</span></div></div>
+        <div class="setting-row"><div><strong>Sarrange 0.1.0</strong><span>使用官方 sing-box 内核，内置配置工坊。Sarrange 不是 SagerNet 官方项目，与 SagerNet 无关。</span></div></div>
       </section>
     `;
   }

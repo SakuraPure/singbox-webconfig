@@ -76,9 +76,9 @@ node smoke-test.mjs
 - cache file 默认使用 `store_dns` 与 `store_fakeip`，不再生成 `dns.independent_cache` 或 `experimental.cache_file.store_rdrc`。
 - 右侧预览会扫描常见 1.14 不兼容字段，包括旧 DNS server `address`、legacy inbound sniff 字段、legacy special outbound、DNS rule `outbound` 和未设置 `match_response` 的响应地址匹配。
 
-## 桌面客户端（desktop/，Windows）
+## 桌面客户端 Sarrange（desktop/，Windows）
 
-`desktop/` 是一个基于 Tauri 2 的 sing-box 客户端：运行官方 sing-box 内核，界面功能参照官方客户端（sing-box-dashboard），并把本配置工坊作为其中一个模块缝合进来。网页版不受影响。
+`desktop/` 是 Windows 桌面客户端 **Sarrange**（基于 Tauri 2）：使用官方 sing-box 内核，界面功能参照官方客户端（sing-box-dashboard），并把本配置工坊作为其中一个模块缝合进来。网页版不受影响。Sarrange 不是 SagerNet 官方项目，与 SagerNet 无关。
 
 - **概览**：连接 / 断开、当前配置文件切换、上传 / 下载速率与总量、内存、连接数、出站模式（规则 / 全局 / 直连）、快捷开关。
 - **分组**：selector 点击切换、单组 / 全部测速、折叠；开启 cache file 时内核会记住选择。测速与官方客户端一致：逐个节点单独测（跳过嵌套分组，10 个并发，每个节点 5 秒超时，失败显示「超时」），不使用整组共享超时的 `/group/{name}/delay`。

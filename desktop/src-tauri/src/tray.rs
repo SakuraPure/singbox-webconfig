@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager, Wry};
 use crate::clash;
 use crate::kernel::Kernel;
 
-const TITLE: &str = "sing-box 工坊客户端";
+const TITLE: &str = "Sarrange";
 const MODES: [(&str, &str); 3] = [("Rule", "规则模式"), ("Global", "全局模式"), ("Direct", "直连模式")];
 
 /// What the UI last reported; the tray mirrors it.
