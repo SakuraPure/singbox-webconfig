@@ -69,7 +69,6 @@
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 20px rgba(0, 0, 0, 0.25);
 }
 :root[data-theme="dark"] .btn.primary:hover:not(:disabled) { background: #11a493; }
-:root[data-theme="dark"] .brand-mark { background: linear-gradient(135deg, #14a090, #0b5f58); }
 :root[data-theme="dark"] .switch::after { background: #e8eeef; }
 :root[data-theme="dark"] .dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
 
@@ -89,7 +88,7 @@ h1, h2, p { margin: 0; }
 .nav { display: flex; flex-direction: column; gap: 14px; padding: 18px 12px; border-right: 1px solid var(--line); background: var(--surface); }
 
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 6px 6px; }
-.brand-mark { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: linear-gradient(135deg, #14a090, var(--accent-strong)); color: #fff; font-weight: 800; box-shadow: 0 4px 12px rgba(15, 118, 110, 0.3); }
+.brand-mark { display: block; flex: 0 0 auto; width: 36px; height: 36px; filter: drop-shadow(0 3px 8px rgba(15, 118, 110, 0.3)); }
 .brand strong { display: block; font-size: 15px; }
 .brand span { color: var(--muted); font-size: 12px; }
 

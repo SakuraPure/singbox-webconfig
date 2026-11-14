@@ -34,6 +34,11 @@
       "../core/sing-box.exe": "core/sing-box.exe",
       "../core/LICENSE": "core/LICENSE",
       "../licenses/GPL-3.0.txt": "core/GPL-3.0.txt"
+    },
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico"
+      }
     }
   }
 }
