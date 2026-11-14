@@ -20,6 +20,7 @@
 - NTP 与端口安全：支持 NTP 顶层 detour/解析器、NTP 协议与 UDP/123 路由，以及可分类控制的高危端口防火墙。
 - 高级开关：mixed、TUN、services.api、cache file、NTP。
 - 本地状态：自动保存到浏览器 localStorage，也可以导入/导出工坊状态 JSON。
+- MCP：让 Claude 等 AI 助手用工具读写工坊里的设置、节点、分组、规则和规则集，并生成 config.json。命令行版是 `mcp/server.mjs`，Sarrange 客户端内置；侧栏「MCP」页有接入说明（见下文）。
 - 深色模式：顶栏外观按钮在「跟随系统 / 浅色 / 深色」之间切换，偏好单独保存在本机（不进入工坊状态 JSON）；嵌入客户端时跟随客户端的外观设置。
 
 ## 使用
@@ -37,6 +38,12 @@
 ```bash
 node --check app.js
 node smoke-test.mjs
+```
+
+Sarrange 的 Rust 单元测试（需要先组装 `desktop/dist`）：
+
+```bash
+cd desktop && node scripts/copy-web.mjs && cd src-tauri && cargo test
 ```
 
 ## 生成策略
@@ -76,6 +83,49 @@ node smoke-test.mjs
 - cache file 默认使用 `store_dns` 与 `store_fakeip`，不再生成 `dns.independent_cache` 或 `experimental.cache_file.store_rdrc`。
 - 右侧预览会扫描常见 1.14 不兼容字段，包括旧 DNS server `address`、legacy inbound sniff 字段、legacy special outbound、DNS rule `outbound` 和未设置 `match_response` 的响应地址匹配。
 
+## MCP（mcp/）
+
+MCP 让 Claude 等 AI 助手通过工具读写工坊，有两种运行方式：命令行版 `mcp/server.mjs`，以及 Sarrange 客户端内置。两者共用 `mcp/workshop-tools.js` 中的工坊工具，工具在工坊自身的编辑接口上运行，所以 AI 做的修改和 WebUI 中的操作遵循同一套规则：字段校验、tag 去重、改名或删除时同步更新引用、规则集类型不被转换、1.15 字段按目标版本输出。WebUI 侧栏「参考 → MCP」页有接入说明和完整的工具列表（同样取自 `workshop-tools.js`）。
+
+### 命令行版
+
+`mcp/server.mjs` 是一个 stdio MCP 服务器，无需安装依赖，需要 Node.js 18+，在 Node 里无界面地运行 `app.js`。
+
+接入 Claude Code：
+
+```bash
+claude mcp add singbox-workshop -- node /path/to/singbox-webconfig/mcp/server.mjs
+```
+
+其他客户端（如 Claude Desktop）的配置：
+
+```json
+{
+  "mcpServers": {
+    "singbox-workshop": {
+      "command": "node",
+      "args": ["/path/to/singbox-webconfig/mcp/server.mjs", "--state", "/path/to/workshop-state.json"]
+    }
+  }
+}
+```
+
+- 状态文件：默认 `~/.singbox-webconfig/workshop-state.json`，也可用 `--state <文件>` 或环境变量 `SINGBOX_WORKSHOP_STATE` 指定。每次修改后立即保存。文件格式就是 WebUI「导出状态」得到的 JSON，在 WebUI 中「导入状态」即可接着编辑；反过来，WebUI 导出的状态可以用 `import_state` 载入。两边的状态不会实时同步。
+- 设置项：`list_settings` 列出各页面表单里的全部设置（路径如 `settings.dnsStrategy`、`settings.mixedPort`、`meta.version`），包括中文标签、说明、当前值和可选值，内容直接取自页面使用的表单组件，页面新增的设置会自动出现。`set_settings` 按路径批量修改，返回被拒绝的值，以及新增或消除的校验警告。
+- 节点、分流组、规则、规则集、文件夹：`describe_item` 列出编辑弹窗里的字段（节点字段随协议变化），`save_item` 新建或修改，`delete_items` 删除，`move_item` 调整顺序（路由规则按顺序匹配）。
+- 其他工具：`import_nodes`（分享链接、base64、mihomo YAML、sing-box JSON）、`fetch_subscriptions`（由 Node 抓取，没有浏览器的 CORS 限制；配置了订阅代理时仍会经过代理）、DNS 预设（`list_dns_presets` / `apply_dns_preset` / `save_dns_preset`）、规则集中心（`search_ruleset_hub` / `add_hub_ruleset`）、`apply_template`、`generate_config`（可选 android/ios 版本）、`export_state` / `import_state` / `reset_state`。
+- 凭据：工具结果中，节点密码、UUID、用户名、订阅地址、Clash API secret 等一律显示为 `<hidden>`，写回 `<hidden>` 表示保持原值。完整配置只写入 `generate_config` 的 `output_path` 文件，完整状态只写入 `export_state` 的文件。
+
+### Sarrange 客户端
+
+Sarrange 内置 MCP，默认关闭，在「设置 → MCP」中开启。
+
+- 接入：推荐让 MCP 客户端启动 `sarrange.exe --mcp`（设置页可复制带完整路径的命令）。它是一个 stdio 桥：不打开窗口，把请求转给正在运行的 Sarrange，并自己从数据目录的 `mcp.json` 读取端口和访问令牌。也可以用 HTTP 直接连接 `http://127.0.0.1:47821/mcp`（端口可改），请求头带 `Authorization: Bearer <令牌>`；设置页可复制包含令牌的 `claude mcp add --transport http` 命令。
+- 安全：端点只监听 127.0.0.1，只接受 `Host` 为本机地址、没有 `Origin` 头（即不是浏览器网页发起）且令牌正确的 POST 请求。令牌随机生成，保存在数据目录的 `mcp.json` 中，重启后不变。
+- 工坊工具：与命令行版相同，每个工具多一个 `profile` 参数，选择要编辑的「工坊」配置文件（省略时为工坊页正在编辑的配置）；没有 `export_state` / `import_state` 和 `generate_config` 的 `output_path`。修改即时保存到配置文件，工坊页跟着切换并显示。
+- 客户端工具：`client_status`、`list_profiles`、`create_workshop_profile`、`get_profile_config`（读取任一配置文件，凭据隐藏）。
+- 运行时控制默认关闭，避免 AI 的操作导致断网：`use_profile`、`connect`、`disconnect`、`apply_config`、`set_mode`、`list_proxy_groups`、`select_proxy`、`test_latency` 只有在设置中打开「允许 AI 控制内核」后才会出现。关闭时，AI 修改正在使用的配置只保存、不应用，内核继续运行修改前的配置，直到你在工坊页点「应用到内核」。
+
 ## 桌面客户端 Sarrange（desktop/，Windows）
 
 `desktop/` 是 Windows 桌面客户端 **Sarrange**（基于 Tauri 2）：使用官方 sing-box 内核，界面功能参照官方客户端（sing-box-dashboard），并把本配置工坊作为其中一个模块缝合进来。网页版不受影响。Sarrange 不是 SagerNet 官方项目，与 SagerNet 无关。
@@ -90,7 +140,8 @@ node smoke-test.mjs
   - 本地：粘贴、导入文件或在内置 JSON 编辑器中编写，可调用 `sing-box check` 校验。
 - **配置工坊**：嵌入完整的工坊页面，顶部栏切换正在编辑的工坊配置、显示是否正在使用。工坊里的订阅、Sub-Store 与 Ruleset Hub 请求由客户端原生发起，不需要订阅代理。
 - **Sub-Store**：内嵌 Sub-Store 前端管理订阅、组合订阅与节点处理（需自行运行 Sub-Store 后端）。填写后端地址即可，可直接粘贴 Sub-Store「我的」→ 后端管理复制的 `?api=` 链接，会同时识别前端与后端；前端默认用官方托管的 `https://sub-store.vercel.app`，后端自带前端（如 Docker 镜像）时可改填它的地址。工坊里填过 Sub-Store 后端时会自动带出。页面保持加载，切换导航不会重载，可「在浏览器打开」。
-- **设置**：外观（跟随系统 / 浅色 / 深色，同时作用于窗口标题栏、内嵌工坊与 Sub-Store 前端的系统主题）、启动时自动连接、配置变更时自动重载、内核版本管理、工坊目标版本跟随内核、弃用字段兼容、自定义内核路径、管理员身份重启、数据目录、清除缓存。
+- **设置**：外观（跟随系统 / 浅色 / 深色，同时作用于窗口标题栏、内嵌工坊与 Sub-Store 前端的系统主题）、启动时自动连接、配置变更时自动重载、内核版本管理、工坊目标版本跟随内核、弃用字段兼容、自定义内核路径、管理员身份重启、数据目录、清除缓存、MCP。
+- **MCP**：让 AI 助手编辑工坊配置文件，默认关闭；控制内核的工具需另外允许（见上文「MCP → Sarrange 客户端」）。
 
 测试版（alpha / beta / rc）内核适配：
 - 版本管理：设置页从 GitHub Releases 列出最新稳定版和最新测试版（只列出有当前架构 Windows 构建的版本），一键下载到数据目录 `cores/<版本>/` 并切换；已安装的版本可随时切换或删除；与内置内核相同的版本不会重复下载。连接中切换内核会自动重启。
@@ -106,7 +157,7 @@ node smoke-test.mjs
 - 控制通道：配置里已有 `experimental.clash_api` 时直接使用；否则只在交给内核的副本中注入仅监听 `127.0.0.1`、带随机 secret 的 clash_api。API 请求经 Rust 端转发，页面拿不到 secret。
 - 托盘：左键显示窗口，菜单可连接 / 断开、切换模式（勾选当前模式，未连接时置灰）、退出，悬停提示显示连接状态、配置和模式；关闭窗口只隐藏到托盘，内核继续运行。从托盘连接失败时会弹出主窗口显示原因。
 - TUN 需要管理员权限：未提权时概览页提示，可一键以管理员身份重启并连接（UAC 确认后新实例等待旧实例退出，再接管并自动连接）。断开时向内核发送 Ctrl+Break，让 sing-box 正常退出并还原路由和系统代理，超时才强制结束；客户端异常退出时内核随 Job Object 一并结束。
-- 数据目录：`%APPDATA%\io.github.singbox-webconfig.desktop`（`profiles/` 配置文件，`profiles.json` 列表与客户端设置，`config.json` 当前运行配置，`work/` 内核工作目录）。
+- 数据目录：`%APPDATA%\io.github.singbox-webconfig.desktop`（`profiles/` 配置文件，`profiles.json` 列表与客户端设置，`config.json` 当前运行配置，`work/` 内核工作目录，`mcp.json` MCP 端口与访问令牌）。
 
 开发与打包（需要 Rust 与 Node.js）：
 

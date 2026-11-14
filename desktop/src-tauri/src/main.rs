@@ -2,6 +2,7 @@
 
 mod clash;
 mod kernel;
+mod mcp;
 mod platform;
 mod profiles;
 mod tray;
@@ -172,6 +173,16 @@ fn open_data_dir(kernel: tauri::State<'_, Kernel>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn mcp_configure(app: AppHandle, mcp: tauri::State<'_, mcp::Mcp>, enabled: bool, port: u16) -> mcp::McpInfo {
+    mcp.configure(&app, app.state::<Kernel>().data_dir(), enabled, port)
+}
+
+#[tauri::command]
+fn mcp_respond(mcp: tauri::State<'_, mcp::Mcp>, id: u64, body: String) {
+    mcp.respond(id, body);
+}
+
+#[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("只能打开 http(s) 链接".into());
@@ -181,6 +192,11 @@ fn open_url(url: String) -> Result<(), String> {
 }
 
 fn main() {
+    // `--mcp`: a stdio bridge an MCP client launches; it talks to the
+    // running instance and never starts a window or takes the instance lock.
+    if std::env::args().any(|arg| arg == "--mcp") {
+        std::process::exit(mcp::run_stdio_bridge());
+    }
     // An elevated relaunch waits for the old instance to release the
     // single-instance lock first.
     if let Some(pid) = std::env::args().find_map(|arg| arg.strip_prefix("--wait-pid=").and_then(|v| v.parse().ok())) {
@@ -193,6 +209,7 @@ fn main() {
         .setup(|app| {
             let kernel = Kernel::new(app.handle().clone())?;
             app.manage(kernel);
+            app.manage(mcp::Mcp::default());
             tray::create(app.handle())?;
             Ok(())
         })
@@ -233,6 +250,8 @@ fn main() {
             show_window,
             open_data_dir,
             open_url,
+            mcp_configure,
+            mcp_respond,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build app")

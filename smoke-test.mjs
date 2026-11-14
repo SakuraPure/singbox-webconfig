@@ -1,167 +1,13 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import vm from "node:vm";
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createHeadlessWorkshop } from "./mcp/headless.mjs";
+import workshopMcp from "./mcp/workshop-tools.js";
 
-class ClassList {
-  constructor() {
-    this.values = new Set();
-  }
-
-  toggle(name, force) {
-    if (force) {
-      this.values.add(name);
-    } else {
-      this.values.delete(name);
-    }
-  }
-
-  contains(name) {
-    return this.values.has(name);
-  }
-}
-
-class ElementStub {
-  constructor(id = "") {
-    this.id = id;
-    this.innerHTML = "";
-    this.textContent = "";
-    this.value = "";
-    this.checked = false;
-    this.dataset = {};
-    this.classList = new ClassList();
-    this.style = {};
-    this.files = [];
-  }
-
-  addEventListener() {}
-  appendChild() {}
-  remove() {}
-  click() {}
-  select() {}
-  focus() {}
-  showModal() {}
-  close() {}
-  closest() {
-    return null;
-  }
-  querySelectorAll() {
-    return [];
-  }
-}
-
-const ids = [
-  "navList",
-  "sectionEyebrow",
-  "sectionTitle",
-  "nodeCount",
-  "ruleCount",
-  "warningCount",
-  "profileSummary",
-  "configPreview",
-  "warningList",
-  "copyButton",
-  "formatButton",
-  "downloadButton",
-  "resetButton",
-  "fileInput",
-  "stateInput",
-  "dnsPresetInput",
-  "importStateButton",
-  "exportStateButton",
-  "collapsePreviewButton",
-  "nodeDialog",
-  "nodeForm",
-  "nodeFormFields",
-  "nodeDialogTitle",
-  "groupDialog",
-  "groupForm",
-  "groupFormFields",
-  "groupDialogTitle",
-  "ruleDialog",
-  "ruleForm",
-  "ruleFormFields",
-  "ruleDialogTitle",
-  "ruleSetDialog",
-  "ruleSetForm",
-  "ruleSetFormFields",
-  "ruleSetDialogTitle",
-];
-
-const elements = new Map(ids.map((id) => [id, new ElementStub(id)]));
-const panels = ["overview", "nodes", "subscriptions", "groups", "rules", "dns", "wiki", "labs", "settings"].map((panel) => {
-  const element = new ElementStub();
-  element.dataset.panel = panel;
-  return element;
-});
-const contentGrid = new ElementStub("contentGrid");
-
-const localStore = new Map();
-const documentStub = {
-  getElementById(id) {
-    if (!elements.has(id)) {
-      elements.set(id, new ElementStub(id));
-    }
-    return elements.get(id);
-  },
-  querySelector(selector) {
-    if (selector === ".content-grid") return contentGrid;
-    return null;
-  },
-  querySelectorAll(selector) {
-    if (selector === ".tab-panel") return panels;
-    return [];
-  },
-  addEventListener() {},
-  createElement(tag) {
-    return new ElementStub(tag);
-  },
-  body: new ElementStub("body"),
-  documentElement: new ElementStub("html"),
-};
-
-const context = {
-  document: documentStub,
-  localStorage: {
-    getItem(key) {
-      return localStore.get(key) || null;
-    },
-    setItem(key, value) {
-      localStore.set(key, value);
-    },
-  },
-  navigator: {},
-  window: {
-    isSecureContext: false,
-    __SINGBOX_WEBCONFIG_TEST__: true,
-    matchMedia: () => ({ matches: false, addEventListener() {} }),
-  },
-  Blob: class BlobStub {
-    constructor(parts, options) {
-      this.parts = parts;
-      this.options = options;
-    }
-  },
-  URL: Object.assign(URL, {
-    createObjectURL() {
-      return "blob:stub";
-    },
-    revokeObjectURL() {},
-  }),
-  TextDecoder,
-  Uint8Array,
-  atob(value) {
-    return Buffer.from(value, "base64").toString("binary");
-  },
-  confirm() {
-    return true;
-  },
-  setTimeout() {},
-  console,
-};
-
-const wikiSource = await readFile(new URL("./dns-wiki.js", import.meta.url), "utf8");
-vm.runInNewContext(wikiSource, context, { filename: "dns-wiki.js" });
-const source = await readFile(new URL("./app.js", import.meta.url), "utf8");
-vm.runInNewContext(source, context, { filename: "app.js" });
+const { context, documentStub, elements, panels, localStore, runApp } = await createHeadlessWorkshop();
 
 const wikiData = context.window.__DNS_WIKI_DATA__;
 if (!wikiData || !Array.isArray(wikiData.sections) || wikiData.sections.length < 10) {
@@ -972,7 +818,7 @@ await api.fetchSubscriptionFromInputs();
 const otherSubscription = api.getState().subscriptions.find((sub) => sub.url === "https://example.com/other-sub");
 if (otherSubscription.folderId === subscription.folderId) throw new Error("Same-name subscriptions must have separate folders");
 
-vm.runInNewContext(source, context, { filename: "app.js" });
+runApp();
 const reloadedApi = context.window.__SINGBOX_WEBCONFIG_TEST_API__;
 await reloadedApi.fetchSubscriptionById(subscription.id);
 const reloadedState = reloadedApi.getState();
@@ -1208,7 +1054,7 @@ reloadedApi.setSubscriptionProxy("");
   const saved = localStore.get(key);
   const parsed = JSON.parse(saved);
   localStore.set(key, JSON.stringify({ ...parsed, ui: { ...parsed.ui, currentView: "subscriptions" } }));
-  vm.runInNewContext(source, context, { filename: "app.js" });
+  runApp();
   const subscriptionsPanel = panels.find((panel) => panel.dataset.panel === "subscriptions");
   if (!String(subscriptionsPanel?.innerHTML || "").includes("Sub-Store")) throw new Error("Expected subscriptions tab to render on startup");
   localStore.set(key, saved);
@@ -1566,6 +1412,205 @@ for (const [version, target] of [["1.15.0-alpha.13", "1.15.x"], ["1.16.0-beta.1"
   if (reloadedApi.targetForCoreVersion(version) !== target) {
     throw new Error(`Expected core ${version || "(none)"} to map to target ${target}, got ${reloadedApi.targetForCoreVersion(version)}`);
   }
+}
+
+// The MCP page lists the tools from the same definitions the servers use.
+{
+  const api = context.window.__SINGBOX_WEBCONFIG_TEST_API__;
+  context.window.SingboxWorkshopMcp = workshopMcp;
+  const page = api.renderMcp();
+  delete context.window.SingboxWorkshopMcp;
+  for (const text of ["mcp/server.mjs", "sarrange.exe --mcp", "允许 AI 控制内核", "<code>set_settings</code>", "<code>export_state</code>", "<code>client_status</code>"]) {
+    if (!page.includes(text)) throw new Error(`Expected the MCP page to mention ${text}`);
+  }
+}
+
+// Embedded in Sarrange, the workshop hands its editing API to the client's MCP
+// tools (only then), and every edit is reported to the client as usual.
+{
+  if (context.window.__SINGBOX_WORKSHOP__) throw new Error("Expected the standalone workshop not to expose the client editing API");
+  const reported = [];
+  const host = {
+    workshopConfigChanged: (profileId, json) => reported.push([profileId, json]),
+    coreInfo: () => ({ version: "1.14.4", followTarget: true }),
+    fetch: async () => ({ ok: false, status: 503, statusText: "offline", text: async () => "" }),
+    theme: () => "light",
+  };
+  const embedded = await createHeadlessWorkshop({
+    embedHost: host,
+    profileId: "p-mcp",
+    confirm: () => {
+      throw new Error("MCP tools must not ask for confirmation");
+    },
+  });
+  const editing = embedded.context.window.__SINGBOX_WORKSHOP__?.editing;
+  const clientTools = workshopMcp.createWorkshopTools();
+  const runTool = (name, args = {}) => clientTools.find((tool) => tool.name === name).run(editing, args);
+  if (!editing || clientTools.some((tool) => ["export_state", "import_state"].includes(tool.name)) ||
+      "output_path" in clientTools.find((tool) => tool.name === "generate_config").inputSchema.properties) {
+    throw new Error("Expected the embedded editing API, and client tools without local file access");
+  }
+  const portResult = await runTool("set_settings", { values: { mixedPort: 7999 } });
+  const lastReport = JSON.parse(reported.at(-1)?.[1] || "{}");
+  if (portResult.applied["settings.mixedPort"] !== 7999 || reported.at(-1)?.[0] !== "p-mcp" ||
+      lastReport.inbounds?.find((inbound) => inbound.type === "mixed")?.listen_port !== 7999 ||
+      JSON.parse(embedded.localStore.get("singbox-webconfig-state-v1:p-mcp")).settings.mixedPort !== 7999) {
+    throw new Error("Expected embedded MCP edits to reach the profile's saved state and the client");
+  }
+  const folder = await runTool("save_item", { kind: "nodeFolders", values: { name: "MCP 文件夹" } });
+  const folderRemoved = await runTool("delete_items", { kind: "nodeFolders", ids: [folder.saved.id] });
+  if (folderRemoved.removed[0] !== folder.saved.id) throw new Error("Expected folders to be deleted through MCP without a confirmation dialog");
+}
+
+// MCP server (mcp/server.mjs): JSON-RPC over stdio driving the same headless
+// workshop. Edits follow the UI's rules, persist to the state file, and tool
+// results never show credentials.
+{
+  const dir = await mkdtemp(path.join(os.tmpdir(), "singbox-mcp-"));
+  const statePath = path.join(dir, "state.json");
+  const serverPath = fileURLToPath(new URL("./mcp/server.mjs", import.meta.url));
+  const transcript = [];
+  const startServer = () => {
+    const child = spawn(process.execPath, [serverPath, "--state", statePath], { stdio: ["pipe", "pipe", "pipe"] });
+    const pending = new Map();
+    let stdout = "";
+    let stderr = "";
+    let nextId = 1;
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      stdout += chunk;
+      let index;
+      while ((index = stdout.indexOf("\n")) >= 0) {
+        // Anything but JSON-RPC on stdout breaks MCP clients, so parse strictly.
+        const message = JSON.parse(stdout.slice(0, index));
+        stdout = stdout.slice(index + 1);
+        pending.get(message.id)?.resolve(message);
+        pending.delete(message.id);
+      }
+    });
+    child.on("exit", (code) => {
+      for (const { reject } of pending.values()) reject(new Error(`MCP server exited (${code}): ${stderr}`));
+    });
+    const request = (method, params) => new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+    const call = async (name, args = {}) => {
+      const response = await request("tools/call", { name, arguments: args });
+      if (response.error) throw new Error(`MCP ${name}: ${response.error.message}`);
+      const text = response.result.content[0].text;
+      transcript.push(text);
+      if (response.result.isError) throw new Error(`MCP ${name} failed: ${text}`);
+      return JSON.parse(text);
+    };
+    const initialize = () => request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke-test", version: "0" } });
+    const stop = () => new Promise((resolve) => {
+      child.on("exit", resolve);
+      child.stdin.end();
+    });
+    return { request, call, initialize, stop };
+  };
+
+  const subscriptionServer = http.createServer((request, response) => response.end("trojan://mcp-sub-pass@sub.example:443?sni=sub.example#MCP-Sub-Node"));
+  await new Promise((resolve) => subscriptionServer.listen(0, "127.0.0.1", resolve));
+  const subscriptionUrl = `http://127.0.0.1:${subscriptionServer.address().port}/sub?token=mcp-sub-token`;
+
+  const mcp = startServer();
+  const init = await mcp.initialize();
+  if (init.result?.protocolVersion !== "2025-06-18" || !init.result.capabilities?.tools || init.result.serverInfo?.name !== "singbox-workshop") {
+    throw new Error(`Expected MCP initialize to negotiate the client's protocol version: ${JSON.stringify(init)}`);
+  }
+  const toolList = (await mcp.request("tools/list", {})).result.tools;
+  for (const name of ["get_overview", "list_settings", "set_settings", "describe_item", "save_item", "delete_items", "generate_config"]) {
+    if (!toolList.some((tool) => tool.name === name && tool.inputSchema?.type === "object")) throw new Error(`Expected MCP tool ${name}`);
+  }
+  if ((await mcp.request("tools/call", { name: "no_such_tool", arguments: {} })).error?.code !== -32602) {
+    throw new Error("Expected an unknown MCP tool to be a JSON-RPC error");
+  }
+
+  const settingsList = await mcp.call("list_settings");
+  const strategyField = settingsList.fields.find((field) => field.path === "settings.dnsStrategy");
+  if (settingsList.total < 60 || strategyField?.kind !== "select" || !strategyField.options.includes("ipv4_only") || !strategyField.label) {
+    throw new Error("Expected list_settings to describe the panel fields with labels and choices");
+  }
+  const settingsResult = await mcp.call("set_settings", { values: { dnsStrategy: "ipv4_only", "settings.mixedPort": "7891", "settings.logLevel": "loud", "settings.nope": 1 } });
+  if (settingsResult.applied["settings.dnsStrategy"] !== "ipv4_only" || settingsResult.applied["settings.mixedPort"] !== 7891 ||
+      !settingsResult.rejected?.["settings.logLevel"] || !settingsResult.rejected?.["settings.nope"]) {
+    throw new Error(`Expected set_settings to coerce valid values and reject unknown paths or choices: ${JSON.stringify(settingsResult)}`);
+  }
+
+  const imported = await mcp.call("import_nodes", {
+    text: "trojan://mcp-trojan-pass@t.example:443?sni=t.example#MCP-Trojan\nvless://0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0@v.example:443?security=tls&sni=v.example&type=ws&path=%2Fws#MCP-VLESS",
+  });
+  const nodeList = await mcp.call("list_items", { kind: "nodes" });
+  const trojanNode = nodeList.items.find((node) => node.tag === "MCP-Trojan");
+  if (imported.added !== 2 || !trojanNode) throw new Error("Expected import_nodes to add share-link nodes");
+  const trojanFields = await mcp.call("describe_item", { kind: "nodes", id: trojanNode.id });
+  const ssFields = await mcp.call("describe_item", { kind: "nodes", type: "shadowsocks" });
+  if (trojanFields.fields.find((field) => field.path === "password")?.value !== "<hidden>" || !ssFields.fields.some((field) => field.path === "method" && field.kind === "select")) {
+    throw new Error("Expected describe_item to hide credentials and follow the node protocol");
+  }
+  const renamedNode = await mcp.call("save_item", { kind: "nodes", id: trojanNode.id, values: { tag: "MCP-Trojan-2", server: "t2.example", password: "<hidden>" } });
+  const badNode = await mcp.call("save_item", { kind: "nodes", values: { type: "shadowsocks", tag: "MCP-SS", method: "rot13" } });
+  if (renamedNode.saved.server !== "t2.example" || renamedNode.saved.password !== "<hidden>" || badNode.saved !== false || !badNode.rejected?.method) {
+    throw new Error("Expected save_item to keep <hidden> credentials and reject invalid choices without saving");
+  }
+  const group = await mcp.call("save_item", { kind: "groups", values: { tag: "MCP-GROUP", members: ["PROXY", "MCP-Trojan-2"] } });
+  const badGroup = await mcp.call("save_item", { kind: "groups", values: { tag: "MCP-BAD", members: ["NOPE"] } });
+  if (group.saved.tag !== "MCP-GROUP" || badGroup.saved !== false) throw new Error("Expected group members to be validated against the candidates");
+  const rule = await mcp.call("save_item", { kind: "rules", values: { name: "MCP 规则", conditionType: "domain_suffix", conditionValue: ["mcp.example", "mcp.test"], outbound: "MCP-GROUP" } });
+  await mcp.call("move_item", { kind: "rules", id: rule.saved.id, index: 0 });
+  const ruleList = await mcp.call("list_items", { kind: "rules" });
+  if (ruleList.items[0]?.id !== rule.saved.id || ruleList.items[0].conditionValue !== "mcp.example, mcp.test") {
+    throw new Error("Expected move_item to put the MCP rule first");
+  }
+
+  const hubSearch = await mcp.call("search_ruleset_hub", { keyword: "netflix", limit: 5 });
+  const hubAdded = await mcp.call("add_hub_ruleset", { type: "geosite", name: "netflix", with_route_rule: true });
+  if (hubSearch.items[0]?.name !== "netflix" || hubAdded.ruleSet.tag !== "geosite-netflix" || !hubAdded.routeCreated) {
+    throw new Error("Expected the MCP ruleset hub search to rank exact names first and add remote rule-sets");
+  }
+  const fetched = await mcp.call("fetch_subscriptions", { url: subscriptionUrl, name: "MCP 订阅" });
+  const subscriptionList = await mcp.call("list_items", { kind: "subscriptions" });
+  if (!fetched.results[0]?.ok || fetched.results[0].total !== 1 || subscriptionList.items[0]?.url !== `http://${new URL(subscriptionUrl).host}/<hidden>`) {
+    throw new Error(`Expected fetch_subscriptions to import over Node fetch and list a redacted URL: ${JSON.stringify(fetched)}`);
+  }
+
+  await mcp.call("set_settings", { values: { "meta.version": "1.15.x" } });
+  const configPath = path.join(dir, "config.json");
+  const generated = await mcp.call("generate_config", { output_path: configPath, sections: ["outbounds"] });
+  const written = JSON.parse(await readFile(configPath, "utf8"));
+  if (generated.config.outbounds.find((outbound) => outbound.tag === "MCP-Trojan-2")?.password !== "<hidden>" ||
+      written.outbounds.find((outbound) => outbound.tag === "MCP-Trojan-2")?.password !== "mcp-trojan-pass" ||
+      !written.outbounds.find((outbound) => outbound.tag === "MCP-GROUP")?.outbounds?.includes("MCP-Trojan-2") ||
+      !written.route.rules.some((item) => item.domain_suffix?.includes("mcp.example") && item.outbound === "MCP-GROUP") ||
+      "stack" in (written.inbounds.find((inbound) => inbound.type === "tun") || {})) {
+    throw new Error("Expected generate_config to redact its result, write the full 1.15 config, and include MCP edits");
+  }
+  const removed = await mcp.call("delete_items", { kind: "nodes", ids: [trojanNode.id] });
+  if (removed.droppedReferences < 1) throw new Error("Expected deleting a node through MCP to drop its group references");
+  await mcp.stop();
+
+  // The state file is WebUI state JSON, and a restarted server picks it up.
+  const savedState = JSON.parse(await readFile(statePath, "utf8"));
+  if (savedState.settings.dnsStrategy !== "ipv4_only" || savedState.meta.version !== "1.15.x" || !savedState.nodes.some((node) => node.tag === "MCP-VLESS")) {
+    throw new Error("Expected MCP edits to persist to the state file");
+  }
+  const restarted = startServer();
+  await restarted.initialize();
+  const overview = await restarted.call("get_overview");
+  await restarted.stop();
+  subscriptionServer.close();
+  if (overview.counts.nodes !== savedState.nodes.length || overview.settings.dnsStrategy !== "ipv4_only") {
+    throw new Error("Expected a restarted MCP server to load the saved state");
+  }
+
+  const leaked = ["mcp-trojan-pass", "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "mcp-sub-pass", "mcp-sub-token"].filter((secret) => transcript.some((text) => text.includes(secret)));
+  if (leaked.length) throw new Error(`Expected MCP tool results to hide credentials, leaked: ${leaked.join(", ")}`);
+  await rm(dir, { recursive: true, force: true });
 }
 
 console.log("smoke test passed");

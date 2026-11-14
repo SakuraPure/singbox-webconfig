@@ -74,6 +74,7 @@
     { id: "dns", label: "DNS", icon: "dns", title: "DNS 架构", eyebrow: "服务器与解析规则", section: "配置" },
     { id: "settings", label: "设置", icon: "settings", title: "高级设置", eyebrow: "入站与实验功能", section: "配置" },
     { id: "wiki", label: "Wiki", icon: "wiki", title: "配置 Wiki", eyebrow: "概念、字段与排错", section: "参考" },
+    { id: "mcp", label: "MCP", icon: "mcp", title: "MCP 接入", eyebrow: "让 AI 助手编辑配置", section: "参考" },
     { id: "labs", label: "实验室", icon: "labs", title: "实验室", eyebrow: "实验性功能", section: "参考" },
   ];
 
@@ -90,6 +91,7 @@
     dns: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
     settings: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
     wiki: '<path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/>',
+    mcp: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/>',
     labs: '<path d="M9 3h6"/><path d="M10 3v6l-5.6 9.6A2 2 0 0 0 6.1 21h11.8a2 2 0 0 0 1.7-2.4L14 9V3"/><path d="M7 15h10"/>',
     edit: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
     copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
@@ -680,6 +682,7 @@
   let renderedWarnings = null;
   let lastSyncReport = null;
   let subStoreCatalog = null;
+  let fieldSink = null;
   const NODE_LOCAL_FIELDS = ["detour", "domainStrategy", "domainResolver"];
   const ruleReorderState = {
     pointerId: null,
@@ -746,13 +749,15 @@
     if (embedHost) {
       document.documentElement.classList.add("embedded");
       syncTargetWithCore();
-      // The client calls this when its core version or follow setting changes.
+      // The client calls this when its core version or follow setting
+      // changes, and runs its MCP tools against `editing`.
       window.__SINGBOX_WORKSHOP__ = {
         coreChanged() {
           syncTargetWithCore();
           render();
         },
         themeChanged: applyTheme,
+        editing: editingApi(),
       };
     }
     renderStaticIcons();
@@ -839,7 +844,7 @@
     const collapseLabel = state.ui.previewCollapsed ? "展开预览" : "折叠预览";
     els.collapsePreviewButton.title = collapseLabel;
     els.collapsePreviewButton.setAttribute?.("aria-label", collapseLabel);
-    els.contentGrid.classList.toggle("wiki-view", active.id === "wiki" || active.id === "labs");
+    els.contentGrid.classList.toggle("wiki-view", ["wiki", "mcp", "labs"].includes(active.id));
   }
 
   function getPanelHtml(panelId) {
@@ -850,6 +855,7 @@
     if (panelId === "rules") return renderRules();
     if (panelId === "dns") return renderDns();
     if (panelId === "wiki") return renderWiki();
+    if (panelId === "mcp") return renderMcp();
     if (panelId === "labs") return renderLabs();
     if (panelId === "settings") return renderSettings();
     return "";
@@ -1932,6 +1938,150 @@
       '</header>' + sections + '</article></div>';
   }
 
+  // How to connect AI assistants over MCP, as a Wiki-style page. The tool
+  // table comes from mcp/workshop-tools.js, the definitions the servers use.
+  function renderMcp() {
+    const lib = window.SingboxWorkshopMcp;
+    const serverPath = window.location?.protocol === "file:"
+      ? `${decodeURIComponent(window.location.pathname).replace(/\/[^/]*$/, "").replace(/^\/([A-Za-z]:)/, "$1")}/mcp/server.mjs`
+      : "/path/to/singbox-webconfig/mcp/server.mjs";
+    const nodeConfig = JSON.stringify({ mcpServers: { "singbox-workshop": { command: "node", args: [serverPath] } } }, null, 2);
+    const toolTable = (rows) => `
+      <div class="wiki-table-wrap"><table>
+        <thead><tr><th>工具</th><th>作用</th><th>说明</th></tr></thead>
+        <tbody>${rows.map(([name, title, description]) => `<tr><td><code>${escapeHtml(name)}</code></td><td>${escapeHtml(title)}</td><td>${escapeHtml(description)}</td></tr>`).join("")}</tbody>
+      </table></div>`;
+    const workshopRows = lib ? lib.createWorkshopTools({ files: {} }).map((tool) => [tool.name, tool.title, tool.description]) : [];
+    const clientRows = [
+      ["client_status", "客户端状态", "内核是否运行、版本与模式、正在使用的配置文件、是否有未应用到内核的修改。"],
+      ["list_profiles", "列出配置文件", "全部配置文件及类型（工坊 / 本地 / 远程），工坊工具只能编辑工坊配置。"],
+      ["create_workshop_profile", "新建工坊配置", "新建工坊配置文件，不切换正在使用的配置。"],
+      ["get_profile_config", "查看配置文件内容", "读取任一配置文件保存的 sing-box 配置，凭据隐藏。"],
+    ];
+    const runtimeRows = [
+      ["use_profile", "切换配置文件", "内核运行中时用新配置重启内核。"],
+      ["connect / disconnect", "连接 / 断开", "启动或停止内核，系统代理与 TUN 随之变化。"],
+      ["apply_config", "应用到内核", "sing-box check 通过后用最新配置重启内核。"],
+      ["set_mode", "切换模式", "Rule / Global / Direct 等 Clash 模式。"],
+      ["list_proxy_groups / select_proxy", "分组与节点", "查看分组、为 selector 分组选择成员。"],
+      ["test_latency", "测延迟", "逐个测试分组成员延迟，不切换节点。"],
+    ];
+
+    const sections = [
+      {
+        id: "mcp-about",
+        title: "MCP 是什么",
+        lead: "MCP（Model Context Protocol）让 Claude 等 AI 助手通过工具读写工坊。",
+        html: `
+          <p>接入后可以直接对 AI 说「把 DNS 解析策略改成仅 IPv4」「导入这几条分享链接，建一个 Netflix 分流组」「生成配置写到 D:\\sing-box\\config.json」。AI 做的每一处修改都经过与本页面相同的校验和规范化：下拉项只能选可选值，tag 自动去重，节点和规则集改名或删除时同步更新引用，规则集类型不被转换，1.15 字段按目标版本输出。</p>
+          <p>有两种运行方式：</p>
+          <ul>
+            <li><strong>命令行版</strong>：用 Node.js 运行 <code>mcp/server.mjs</code>，编辑一份独立的工坊状态文件。</li>
+            <li><strong>Sarrange 客户端内置</strong>：编辑客户端里的「工坊」配置文件；控制内核的工具默认关闭，可按需开启。</li>
+          </ul>`,
+      },
+      {
+        id: "mcp-node",
+        title: "命令行版（Node.js）",
+        lead: "无需安装依赖，需要 Node.js 18+ 和本项目的文件。",
+        html: `
+          <p>下载或克隆<a href="https://github.com/SakuraPure/singbox-webconfig" target="_blank" rel="noopener noreferrer">项目仓库</a>，然后在 Claude Code 中添加：</p>
+          <pre><code>claude mcp add singbox-workshop -- node ${escapeHtml(serverPath)}</code></pre>
+          <p>其他客户端（如 Claude Desktop）在配置文件中加入：</p>
+          <pre><code>${escapeHtml(nodeConfig)}</code></pre>
+          <ul>
+            <li>状态文件默认是 <code>~/.singbox-webconfig/workshop-state.json</code>，可用 <code>--state &lt;文件&gt;</code> 或环境变量 <code>SINGBOX_WORKSHOP_STATE</code> 指定，每次修改后立即保存。</li>
+            <li>状态文件的格式与本页「导出工坊状态」相同：用顶栏「导入工坊状态」打开它就能接着编辑；本页导出的状态也可以让 AI 用 <code>import_state</code> 载入。两边不会实时同步。</li>
+            <li>订阅由 Node 直接抓取，没有浏览器的跨域限制。</li>
+            <li><code>generate_config</code> 的 <code>output_path</code> 把完整 config.json 写到指定的绝对路径。</li>
+          </ul>`,
+      },
+      {
+        id: "mcp-sarrange",
+        title: "Sarrange 客户端",
+        lead: "Sarrange 内置 MCP，默认关闭。",
+        html: `
+          <ol>
+            <li>在 Sarrange「设置 → MCP」中打开「开启 MCP」。</li>
+            <li>复制设置页给出的接入命令。推荐让 MCP 客户端启动 <code>sarrange.exe --mcp</code>：它连接正在运行的 Sarrange，并自动读取访问令牌。例如 Claude Code：
+              <pre><code>claude mcp add sarrange -- "&lt;Sarrange 安装目录&gt;\\sarrange.exe" --mcp</code></pre>
+            </li>
+            <li>也可以用 HTTP 直接连接 <code>http://127.0.0.1:47821/mcp</code>，请求头带 <code>Authorization: Bearer &lt;访问令牌&gt;</code>；设置页可以复制包含令牌的完整命令。</li>
+          </ol>
+          <ul>
+            <li>工坊工具编辑「工坊」配置文件，用 <code>profile</code> 参数选择要编辑的配置；修改实时保存到配置文件，工坊页会同步显示。</li>
+            <li>修改正在使用的配置后，内核仍运行修改前的配置，直到你在工坊页点「应用到内核」。</li>
+            <li>连接、断开、切换配置文件、模式和节点、测延迟属于「运行时控制」，默认关闭，避免 AI 的操作导致断网。需要时在「设置 → MCP」中打开「允许 AI 控制内核」。</li>
+            <li>端点只监听本机 127.0.0.1，拒绝浏览器网页发起的请求，并校验访问令牌。</li>
+          </ul>`,
+      },
+      {
+        id: "mcp-tools",
+        title: "工具一览",
+        lead: "两种方式共用工坊工具；Sarrange 另有客户端工具。",
+        html: `
+          <p>在 Sarrange 中，每个工坊工具多一个 <code>profile</code> 参数；<code>export_state</code>、<code>import_state</code> 和 <code>generate_config</code> 的 <code>output_path</code> 只有命令行版提供。</p>
+          ${workshopRows.length ? toolTable(workshopRows) : "<p>工具列表没有加载（需要 mcp/workshop-tools.js）。</p>"}
+          <h4>Sarrange 客户端工具</h4>
+          ${toolTable(clientRows)}
+          <h4>运行时控制（需在 Sarrange 中允许）</h4>
+          ${toolTable(runtimeRows)}`,
+      },
+      {
+        id: "mcp-security",
+        title: "凭据与安全",
+        lead: "AI 看不到节点凭据，完整内容只写入你指定的文件。",
+        html: `
+          <ul>
+            <li>工具结果中，节点密码、UUID、用户名、订阅地址、Clash API 密钥等显示为 <code>&lt;hidden&gt;</code>；AI 把 <code>&lt;hidden&gt;</code> 原样写回表示保持原值。</li>
+            <li>完整配置和状态只会写入你指定的文件（命令行版的 <code>generate_config</code> output_path 和 <code>export_state</code>），以及 Sarrange 自己的配置文件。</li>
+            <li>你直接发给 AI 的内容（例如粘贴的分享链接）会发送到 AI 服务；不想让 AI 看到的节点或订阅，可以在本页手动导入。</li>
+            <li><code>delete_items</code>、<code>apply_template</code>、<code>reset_state</code> 等会覆盖或删除数据，它们标记为 destructive，多数 MCP 客户端会在调用前请你确认。</li>
+          </ul>`,
+      },
+      {
+        id: "mcp-examples",
+        title: "示例",
+        lead: "直接用自然语言描述想要的配置。",
+        html: `
+          <ul>
+            <li>「看看当前配置有哪些警告，逐条修复」</li>
+            <li>「导入下面这些分享链接，新建一个 MEDIA 分流组，只包含香港节点」</li>
+            <li>「添加 geosite netflix 规则集走 MEDIA 分组，放到规则最前面」</li>
+            <li>「套用游戏兼容 DNS 预设，再把目标版本改成 1.15.x」</li>
+            <li>「生成 Android 版配置，写到 D:\\sing-box\\config.android.json」</li>
+          </ul>`,
+      },
+    ];
+
+    const toc = sections
+      .map((section, index) => `<a href="#${section.id}"><span>${String(index + 1).padStart(2, "0")}</span>${escapeHtml(section.title)}</a>`)
+      .join("");
+    const body = sections
+      .map((section, index) => `
+        <section class="wiki-section" id="${section.id}">
+          <div class="wiki-section-heading"><span>${String(index + 1).padStart(2, "0")}</span><div>
+            <h3>${escapeHtml(section.title)}</h3><p>${escapeHtml(section.lead)}</p>
+          </div></div>
+          <div class="wiki-body">${section.html}</div>
+        </section>`)
+      .join("");
+    return `
+      <div class="wiki-shell">
+        <nav class="wiki-toc" aria-label="MCP 目录"><strong>MCP 接入</strong><span>AI 助手</span>${toc}</nav>
+        <article class="wiki-document">
+          <header class="wiki-hero">
+            <p class="eyebrow">让 AI 助手编辑配置</p>
+            <h3>用 MCP 接入 Claude 等 AI 助手</h3>
+            <p>${embedHost
+              ? "你正在 Sarrange 中使用工坊：在客户端「设置 → MCP」中开启后，AI 助手就能编辑这里的工坊配置。"
+              : "AI 助手通过 MCP 工具读写工坊：查看和修改全部设置、节点、分组、规则与规则集，并生成 config.json。"}</p>
+          </header>
+          ${body}
+        </article>
+      </div>`;
+  }
+
   function renderSettings() {
     return `
       <div class="section-stack">
@@ -2081,6 +2231,7 @@
   }
 
   function dnsRuleSetPicker(label, bind, value, help = "") {
+    recordField("ruleSets", label, bind, help, state.ruleSets.map((ruleSet) => ({ value: ruleSet.tag, label: `${ruleSet.type || "remote"}${ruleSet.enabled ? "" : "，已停用"}` })));
     const selected = splitList(value);
     const selectedSet = new Set(selected);
     const knownTags = new Set(state.ruleSets.map((ruleSet) => ruleSet.tag));
@@ -4398,7 +4549,7 @@
       ${textField("测速 URL", "dialog.url", group.url || "https://www.gstatic.com/generate_204", "urltest 使用", "groupUrl")}
       ${textField("测速间隔", "dialog.interval", group.interval || "10m", "例如 10m", "groupInterval")}
       ${numberField("容差 ms", "dialog.tolerance", group.tolerance || 50, "groupTolerance")}
-      ${checkboxField("切换时中断旧连接", "dialog.interrupt", Boolean(group.interruptExistConnections), "groupInterrupt")}
+      ${checkboxField("切换时中断旧连接", "dialog.interruptExistConnections", Boolean(group.interruptExistConnections), "groupInterrupt")}
       <div class="field full">
         <label>手动成员</label>
         <div class="member-sections">
@@ -6322,22 +6473,21 @@
   }
 
   function addHubRulesetFromButton(button, withRouteRule) {
-    const entry = findRulesetHubEntry(button.dataset.rulesetType, button.dataset.rulesetName);
-    if (!entry) {
+    const added = addHubRuleset(button.dataset.rulesetType, button.dataset.rulesetName, button.dataset.format, withRouteRule);
+    if (!added) {
       showToast("规则集中心条目不存在");
       return;
     }
+    showToast(added.routeCreated ? "规则集和路由规则已添加" : "规则集已添加");
+  }
 
-    const format = button.dataset.format === "source" ? "source" : "binary";
-    const ruleSet = ensureHubRuleset(entry, format);
-    let routeCreated = false;
-
-    if (withRouteRule) {
-      routeCreated = ensureRouteRuleForRuleset(ruleSet, entry);
-    }
-
+  function addHubRuleset(type, name, format, withRouteRule) {
+    const entry = findRulesetHubEntry(type, name);
+    if (!entry) return null;
+    const ruleSet = ensureHubRuleset(entry, format === "source" ? "source" : "binary");
+    const routeCreated = withRouteRule ? ensureRouteRuleForRuleset(ruleSet, entry) : false;
     render();
-    showToast(routeCreated ? "规则集和路由规则已添加" : "规则集已添加");
+    return { ruleSet, routeCreated };
   }
 
   function findRulesetHubEntry(type, name) {
@@ -6435,15 +6585,18 @@
     if (!folder) return;
     const count = nodeFolderCount(id);
     if (!confirm(`删除文件夹 ${folder.name}？${count ? `其中 ${count} 个节点会移回未分类。` : ""}`)) return;
+    removeNodeFolder(id);
+    render();
+    showToast("文件夹已删除");
+  }
 
+  function removeNodeFolder(id) {
     state.nodeFolders = state.nodeFolders.filter((item) => item.id !== id);
     for (const node of state.nodes) {
       if (node.folderId === id) node.folderId = "";
     }
     if (state.ui.nodeFolderFilter === id) state.ui.nodeFolderFilter = ALL_NODES_FOLDER;
     state.ui.selectedNodeIds = getSelectedNodeIds();
-    render();
-    showToast("文件夹已删除");
   }
 
   function selectVisibleNodes() {
@@ -6598,6 +6751,11 @@
   // but normalize the TUN inbound to the Android-supported system stack and
   // remove desktop-only mixed inbound when TUN is enabled.
   function downloadAndroidConfig() {
+    downloadJson("config.android.json", buildAndroidConfig());
+    showToast("Android 配置已生成");
+  }
+
+  function buildAndroidConfig() {
     const config = clone(buildConfig());
     config.inbounds = (config.inbounds || []).map((inbound) => ({ ...inbound }));
     const tun = config.inbounds.find((inbound) => inbound.type === "tun");
@@ -6611,13 +6769,17 @@
     if (!config.inbounds.some((inbound) => inbound.type === "tun")) {
       config.inbounds.push({ type: "tun", tag: "tun-in", address: ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], mtu: 9000, auto_route: true, strict_route: true, ...(targetsSingBox115() ? {} : { stack: "mixed" }) });
     }
-    downloadJson("config.android.json", config);
-    showToast("Android 配置已生成");
+    return config;
   }
 
   // iOS sing-box clients use the Network Extension TUN service. Keep the
   // generated profile within the 1.14+ TUN schema and avoid desktop mixed.
   function downloadIosConfig() {
+    downloadJson("config.ios.json", buildIosConfig());
+    showToast("iOS 配置已生成");
+  }
+
+  function buildIosConfig() {
     const config = clone(buildConfig());
     config.inbounds = (config.inbounds || []).map((inbound) => ({ ...inbound }));
     const tun = config.inbounds.find((inbound) => inbound.type === "tun");
@@ -6632,8 +6794,7 @@
     if (!config.inbounds.some((inbound) => inbound.type === "tun")) {
       config.inbounds.push({ type: "tun", tag: "tun-in", address: ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], mtu: 9000, auto_route: true, strict_route: true, ...(targetsSingBox115() ? {} : { stack: "system" }) });
     }
-    downloadJson("config.ios.json", config);
-    showToast("iOS 配置已生成");
+    return config;
   }
 
   function exportState() {
@@ -6713,7 +6874,27 @@
     return `${escapeHtml(label)}${help ? ` <span class="help-tip" tabindex="0" aria-label="${escapeAttr(help)}">?<span class="help-bubble">${escapeHtml(help)}</span></span>` : ""}`;
   }
 
+  // The MCP server (mcp/) learns which settings exist, with their labels and
+  // choices, from the same field helpers the panels and dialogs render with.
+  // Inert unless collectFields() is running.
+  function recordField(kind, label, bind, help, options) {
+    if (!fieldSink || !bind) return;
+    fieldSink.push({ path: bind, kind, label, ...(help ? { help } : {}), ...(options ? { options } : {}) });
+  }
+
+  function collectFields(renderFields) {
+    const previous = fieldSink;
+    fieldSink = [];
+    try {
+      renderFields();
+      return fieldSink;
+    } finally {
+      fieldSink = previous;
+    }
+  }
+
   function textField(label, bind, value, placeholder = "", id = "", help = "") {
+    recordField("text", label, bind, help);
     return `
       <div class="field">
         <label ${id ? `for="${escapeAttr(id)}"` : ""}>${fieldLabel(label, help)}</label>
@@ -6723,6 +6904,7 @@
   }
 
   function textareaField(label, bind, value, placeholder = "", id = "", help = "") {
+    recordField("textarea", label, bind, help);
     return `
       <div class="field full">
         <label ${id ? `for="${escapeAttr(id)}"` : ""}>${fieldLabel(label, help)}</label>
@@ -6732,6 +6914,7 @@
   }
 
   function numberField(label, bind, value, id = "", help = "") {
+    recordField("number", label, bind, help);
     return `
       <div class="field">
         <label ${id ? `for="${escapeAttr(id)}"` : ""}>${fieldLabel(label, help)}</label>
@@ -6741,6 +6924,7 @@
   }
 
   function selectField(label, bind, value, options, id = "", help = "") {
+    recordField("select", label, bind, help, options.map(([optionValue, optionLabel]) => ({ value: String(optionValue), label: String(optionLabel) })));
     return `
       <div class="field">
         <label ${id ? `for="${escapeAttr(id)}"` : ""}>${fieldLabel(label, help)}</label>
@@ -6757,6 +6941,7 @@
   }
 
   function checkboxField(label, bind, value, id = "", help = "") {
+    recordField("boolean", label, bind, help);
     return `
       <label class="checkbox-field">
         <input ${id ? `id="${escapeAttr(id)}"` : ""} type="checkbox" data-bind="${escapeAttr(bind)}" ${value ? "checked" : ""} />
@@ -7402,6 +7587,7 @@
     if (id === "rules") return state.rules.length + state.ruleSets.length;
     if (id === "dns") return state.settings.enableDns ? "ON" : "OFF";
     if (id === "wiki") return "DNS";
+    if (id === "mcp") return "AI";
     if (id === "labs") return "β";
     if (id === "settings") return state.settings.enableTun ? "TUN" : "mixed";
     return "JSON";
@@ -7467,8 +7653,8 @@
     return filtered.slice(start, start + RULESET_HUB_PAGE_SIZE);
   }
 
-  function getRulesetHubFilteredList() {
-    const keyword = String(state.ui.rulesetHubKeyword || "").trim().toLowerCase();
+  function getRulesetHubFilteredList(keywordValue = state.ui.rulesetHubKeyword) {
+    const keyword = String(keywordValue || "").trim().toLowerCase();
     const list = state.rulesetHub?.list?.length ? state.rulesetHub.list : DEFAULT_RULESET_HUB.list;
     return keyword
       ? list.filter((item) => item.name.toLowerCase().includes(keyword) || item.type.includes(keyword))
@@ -7686,6 +7872,7 @@
       renderDns,
       renderRules,
       renderLabs,
+      renderMcp,
       buildDnsGraph,
       targetForCoreVersion,
       deleteNode(id) {
@@ -7732,6 +7919,201 @@
       updateMeta(values) {
         state.meta = { ...state.meta, ...values };
         refreshPreview();
+      },
+      ...editingApi(),
+    };
+  }
+
+  // Editing API for the MCP tools (mcp/workshop-tools.js): the Node server
+  // gets it through the test API above, the Sarrange client through
+  // window.__SINGBOX_WORKSHOP__.editing when embedded. Settings and items go
+  // through the same normalizers and reference fix-ups as the panels and
+  // dialogs, and nothing here asks for confirmation.
+  function editingApi() {
+    const settingPanels = ["overview", "subscriptions", "nodes", "groups", "rules", "dns", "settings"];
+    const editableKinds = ["nodes", "groups", "rules", "ruleSets", "nodeFolders"];
+
+    function itemOf(kind, id) {
+      if (!editableKinds.includes(kind)) throw new Error(`不支持的类型 ${kind}`);
+      if (id) {
+        const item = state[kind].find((entry) => entry.id === id);
+        if (!item) throw new Error(`${kind} 中没有 id 为 ${id} 的项目`);
+        return item;
+      }
+      if (kind === "nodes") return createNode();
+      if (kind === "groups") return createGroup();
+      if (kind === "rules") return createRule();
+      if (kind === "ruleSets") return createRuleSet();
+      return normalizeNodeFolder({});
+    }
+
+    function renderItemForm(kind, item) {
+      if (kind === "nodes") {
+        const previous = currentNodeId;
+        currentNodeId = state.nodes.some((node) => node.id === item.id) ? item.id : null;
+        try {
+          renderNodeForm(item);
+        } finally {
+          currentNodeId = previous;
+        }
+      } else if (kind === "groups") {
+        renderGroupForm(item);
+      } else if (kind === "rules") {
+        renderRuleForm(item);
+      } else if (kind === "ruleSets") {
+        renderRuleSetForm(item);
+      } else {
+        recordField("text", "文件夹名称", "name");
+      }
+    }
+
+    // Dialog inputs that are not built with the field helpers.
+    function extraItemFields(kind, item) {
+      if (kind === "groups") {
+        return [{ path: "members", kind: "list", label: "手动成员", options: allGroupMemberCandidates(item.id).map((tag) => ({ value: tag, label: tag })) }];
+      }
+      if (kind === "rules") {
+        return [
+          { path: "conditionValue", kind: "textarea", label: "条件值", help: "逗号或换行分隔；rule_set 条件填规则集 tag，原始 JSON 模式填 JSON 对象。" },
+          { path: "actionOptions", kind: "textarea", label: "动作参数 JSON", help: "仅 route-options/resolve 等高级动作需要；留空使用安全默认。" },
+        ];
+      }
+      if (kind === "ruleSets") {
+        return [{ path: "inlineRules", kind: "textarea", label: "内联规则 JSON", help: 'inline 类型使用，例如 [{"domain_suffix":["example.com"]}]。' }];
+      }
+      return [];
+    }
+
+    return {
+      getState: () => clone(state),
+      buildConfig,
+      validateConfig,
+      importText,
+      render,
+      filteredDnsPresets,
+      dnsPresetCatalog: () => clone(dnsPresetCatalog()),
+      applyDnsPreset: (id) => applyDnsPreset(id),
+      saveCurrentDnsPreset,
+      updateRulesetHub,
+      applyTemplate,
+      buildAndroidConfig,
+      buildIosConfig,
+      describeSettings() {
+        const seen = new Set();
+        const fields = settingPanels.flatMap((panel) => collectFields(() => getPanelHtml(panel)).map((field) => ({ ...field, panel })));
+        return fields.filter((field) => {
+          if (/^(ui|temp|dialog)\./.test(field.path) || seen.has(field.path)) return false;
+          seen.add(field.path);
+          return true;
+        });
+      },
+      defaultSettings() {
+        return clone(createDefaultState().settings);
+      },
+      applyValues(values) {
+        for (const [path, value] of Object.entries(values)) setPath(state, path, clone(value));
+        state = normalizeState(state);
+        render();
+      },
+      describeItem(kind, id, overrides = {}) {
+        const item = { ...itemOf(kind, id), ...overrides };
+        const fields = collectFields(() => renderItemForm(kind, item)).map((field) => ({ ...field, path: field.path.replace(/^dialog\./, "") }));
+        return { item: clone(item), fields: [...fields, ...extraItemFields(kind, item)] };
+      },
+      saveItem(kind, id, values) {
+        const previous = id ? itemOf(kind, id) : null;
+        const base = previous || itemOf(kind);
+        const merged = { ...clone(base), ...clone(values), id: base.id };
+        let item;
+        if (kind === "nodes") {
+          item = normalizeNode(merged);
+          item.tag = uniqueTag(item.tag || `${item.type}-${state.nodes.length + 1}`, item.id);
+        } else if (kind === "groups") {
+          item = normalizeGroup(merged);
+          item.tag = uniqueGroupTag(item.tag || `GROUP-${state.groups.length + 1}`, item.id);
+          for (const node of state.nodes) if (item.members.includes(node.tag)) delete node.pendingAssign;
+        } else if (kind === "rules") {
+          item = normalizeRule(merged);
+        } else if (kind === "ruleSets") {
+          item = normalizeRuleSet(merged);
+          item.tag = uniqueRuleSetTag(item.tag || `ruleset-${state.ruleSets.length + 1}`, item.id);
+        } else {
+          item = normalizeNodeFolder(merged);
+          if (previous?.name !== item.name) item.name = uniqueNodeFolderName(item.name);
+        }
+
+        if (previous) {
+          state[kind][state[kind].indexOf(previous)] = item;
+          if (kind === "nodes") renameNodeReferences(previous.tag, item.tag);
+          if (kind === "ruleSets" && previous.tag !== item.tag) replaceRuleSetReferences(previous.tag, item.tag);
+        } else {
+          state[kind].push(item);
+        }
+        render();
+        return clone(item);
+      },
+      deleteItems(kind, ids) {
+        if (![...editableKinds, "subscriptions"].includes(kind)) throw new Error(`不支持的类型 ${kind}`);
+        const wanted = new Set(ids);
+        const removed = state[kind].filter((item) => wanted.has(item.id));
+        let droppedReferences = 0;
+        if (kind === "nodeFolders") {
+          for (const folder of removed) removeNodeFolder(folder.id);
+        } else {
+          state[kind] = state[kind].filter((item) => !wanted.has(item.id));
+          if (kind === "nodes") {
+            state.ui.selectedNodeIds = getSelectedNodeIds();
+            droppedReferences = pruneRemovedNodeReferences(removed.map((node) => node.tag));
+          }
+        }
+        render();
+        return { removed: removed.map((item) => item.id), droppedReferences };
+      },
+      moveItem(kind, id, index) {
+        if (!["nodes", "groups", "rules", "ruleSets"].includes(kind)) throw new Error(`不支持排序的类型 ${kind}`);
+        itemOf(kind, id);
+        moveItemToIndex(kind, id, index);
+      },
+      // Fetch one subscription (added by URL when new), or all of them.
+      async refreshSubscriptions({ url = "", name = "", id = "" } = {}) {
+        let subscriptions = state.subscriptions;
+        if (url) {
+          let sub = state.subscriptions.find((item) => item.url === url);
+          if (!sub) {
+            sub = { id: uid("sub"), name: name || "订阅", url, createdAt: new Date().toISOString() };
+            state.subscriptions.push(sub);
+          }
+          subscriptions = [sub];
+        } else if (id) {
+          subscriptions = state.subscriptions.filter((item) => item.id === id);
+          if (!subscriptions.length) throw new Error(`没有 id 为 ${id} 的订阅`);
+        }
+        const results = [];
+        for (const sub of [...subscriptions]) results.push({ id: sub.id, ...(await refreshSubscription(sub)) });
+        lastSyncReport = { at: new Date().toISOString(), results };
+        render();
+        return clone(results);
+      },
+      searchRulesetHub(keyword, limit) {
+        const matches = getRulesetHubFilteredList(keyword);
+        return {
+          total: rulesetHubTotalCount(),
+          matched: matches.length,
+          items: matches.slice(0, limit).map((entry) => ({ ...clone(entry), added: Boolean(findHubRuleset(entry, "binary") || findHubRuleset(entry, "source")) })),
+        };
+      },
+      addHubRuleset(type, name, format, withRouteRule) {
+        const added = addHubRuleset(type, name, format, withRouteRule);
+        if (!added) throw new Error(`规则集中心没有 ${type}:${name}`);
+        return { ruleSet: clone(added.ruleSet), routeCreated: added.routeCreated };
+      },
+      replaceState(next) {
+        state = normalizeState(next);
+        render();
+      },
+      resetState() {
+        state = createDefaultState();
+        render();
       },
     };
   }

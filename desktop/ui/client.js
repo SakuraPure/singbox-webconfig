@@ -7,7 +7,9 @@
   const tauri = window.__TAURI__;
   const invoke = (command, args) => tauri.core.invoke(command, args);
 
+  const CLIENT_VERSION = "0.2.1";
   const WORKSHOP_STATE_KEY = "singbox-webconfig-state-v1";
+  const MCP_DEFAULT_PORT = 47821;
   const LATENCY_URL = "https://www.gstatic.com/generate_204";
   const LATENCY_TIMEOUT_MS = 5000;
   const LATENCY_CONCURRENCY = 10;
@@ -22,6 +24,8 @@
   // Cached outside profiles.json so the first paint already has the theme.
   const THEME_CACHE_KEY = "singbox-client-theme";
   const SUB_STORE_FRONTEND = "https://sub-store.vercel.app";
+  // MCP tools shared with the Node server (workshop/mcp/workshop-tools.js).
+  const mcpLib = window.SingboxWorkshopMcp || null;
 
   const VIEWS = [
     { id: "overview", label: "概览", icon: "overview" },
@@ -98,6 +102,12 @@
     cores: [],
     releases: null,
     download: null,
+    // What mcp_configure reported: running, port, url, token, exe, error.
+    mcpInfo: null,
+    mcpRpc: null,
+    mcpWorkshopTools: null,
+    // MCP calls run one at a time: workshop tools share the workshop frame.
+    mcpQueue: Promise.resolve(),
   };
 
   const els = {
@@ -147,11 +157,13 @@
 
   // Write out debounced workshop edits now and wait for saves already in
   // flight, so whatever reads the profile next sees the latest workshop state.
-  async function flushWorkshopSaves() {
+  // reload: mark the active profile as edited-but-unapplied, as a debounced
+  // save would (an apply that follows passes false).
+  async function flushWorkshopSaves(reload = false) {
     const pending = [...app.workshopPending.entries()];
     app.workshopPending.clear();
     pending.forEach(([id]) => clearTimeout(app.workshopTimers.get(id)));
-    pending.forEach(([id, json]) => saveWorkshopProfile(id, json, false));
+    pending.forEach(([id, json]) => saveWorkshopProfile(id, json, reload));
     await Promise.all(app.workshopSaving.values());
   }
 
@@ -234,6 +246,7 @@
       const element = document.getElementById("downloadProgress");
       if (element) element.textContent = downloadLabel(app.download);
     });
+    listen("mcp://request", (event) => handleMcpRequest(event.payload));
 
     try {
       app.index = normalizeIndex(await invoke("profiles_load"));
@@ -243,6 +256,7 @@
       app.error = String(error);
     }
     applyTheme(app.index.settings.theme);
+    if (app.index.settings.mcp.enabled) configureMcp();
     await invoke("kernel_set_deprecated_env", { names: app.index.settings.deprecatedEnv }).catch(() => {});
     // An elevated relaunch made to start TUN connects right away.
     const connectOnLaunch = await invoke("take_launch_connect").catch(() => false);
@@ -275,6 +289,9 @@
       subStore: { backend: "", frontend: "" },
       deprecatedEnv: [],
       overrides: { systemProxy: null, tun: null, allowLan: null, logLevel: "" },
+      // allowRuntime: let MCP connect/disconnect and switch profiles, modes
+      // and nodes. Off so an assistant cannot cut the connection by default.
+      mcp: { enabled: false, port: MCP_DEFAULT_PORT, allowRuntime: false },
     };
   }
 
@@ -288,6 +305,12 @@
       frontend: String(raw?.settings?.subStore?.frontend || ""),
     };
     settings.deprecatedEnv = Array.isArray(settings.deprecatedEnv) ? settings.deprecatedEnv.filter((name) => /^[A-Z0-9_]+$/.test(name)) : [];
+    const mcp = raw?.settings?.mcp || {};
+    settings.mcp = {
+      enabled: mcp.enabled === true,
+      port: validPort(mcp.port) ? Number(mcp.port) : MCP_DEFAULT_PORT,
+      allowRuntime: mcp.allowRuntime === true,
+    };
     const profiles = Array.isArray(raw?.profiles) ? raw.profiles.filter((profile) => profile && profile.id && PROFILE_KINDS[profile.kind]) : [];
     const selected = profiles.some((profile) => profile.id === raw?.selected) ? raw.selected : profiles[0]?.id || null;
     return { selected, settings, profiles };
@@ -614,7 +637,7 @@
     saveIndex();
     await prepareWorkshopProfile(id);
     await refreshActiveInfo();
-    if (app.status?.running) applyActive(false);
+    if (app.status?.running) await applyActive(false);
     render();
   }
 
@@ -831,6 +854,15 @@
       "use-core": () => useCore(target.dataset.path || null),
       "remove-core": () => removeCore(id),
       "open-data-dir": () => invoke("open_data_dir").catch((error) => toast(String(error))),
+      "mcp-copy": () => navigator.clipboard.writeText(mcpCommand(id)).then(() => toast("已复制")),
+      "mcp-save-port": async () => {
+        const value = document.getElementById("mcpPort")?.value;
+        if (!validPort(value)) return toast("端口需要是 1024–65535 之间的整数");
+        app.index.settings.mcp.port = Number(value);
+        saveIndex();
+        await configureMcp();
+        toast(app.mcpInfo?.running ? "端口已保存" : "端口已保存，但 MCP 未能启动");
+      },
       "save-core-path": async () => {
         try {
           app.status = await invoke("kernel_set_core_path", { path: document.getElementById("corePath").value || null });
@@ -865,6 +897,12 @@
       app.index.settings[target.dataset.key] = target.checked;
       saveIndex();
       if (target.dataset.key === "followCoreTarget") syncWorkshopCore().then(() => scheduleReload());
+      render();
+    }
+    if (kind === "mcp-setting") {
+      app.index.settings.mcp[target.dataset.key] = target.checked;
+      saveIndex();
+      if (target.dataset.key === "enabled") configureMcp();
       render();
     }
     if (kind === "override") {
@@ -1641,6 +1679,384 @@
     render();
   }
 
+  // ---- MCP -----------------------------------------------------------------
+
+  // AI assistants call these tools over MCP; src-tauri/src/mcp.rs relays
+  // their JSON-RPC here. Workshop tools edit workshop profiles through the
+  // embedded workshop. Tools that touch the running core are listed only
+  // with settings.mcp.allowRuntime, so by default an assistant cannot cut
+  // the connection.
+
+  function validPort(value) {
+    const port = Number(value);
+    return Number.isInteger(port) && port >= 1024 && port <= 65535;
+  }
+
+  async function configureMcp() {
+    const { enabled, port } = app.index.settings.mcp;
+    try {
+      app.mcpInfo = await invoke("mcp_configure", { enabled, port });
+    } catch (error) {
+      app.mcpInfo = { running: false, port, error: String(error) };
+    }
+    if (app.view === "settings") render();
+  }
+
+  function handleMcpRequest({ id, message }) {
+    app.mcpQueue = app.mcpQueue.then(async () => {
+      const failure = (error) => ({ jsonrpc: "2.0", id: message?.id ?? null, error: { code: -32603, message: String(error?.message || error) } });
+      const response = mcpLib ? await mcpRpc().handle(message).catch(failure) : failure("MCP 工具没有加载");
+      await invoke("mcp_respond", { id, body: response ? JSON.stringify(response) : "" }).catch(() => {});
+    });
+  }
+
+  function mcpRpc() {
+    app.mcpRpc ??= mcpLib.createRpcHandler({
+      serverInfo: { name: "sarrange", title: "Sarrange", version: CLIENT_VERSION },
+      instructions: [
+        ...mcpLib.BASE_INSTRUCTIONS,
+        "这是 Sarrange 客户端。工坊工具编辑「工坊」配置文件：profile 参数选择配置（list_profiles 查看；省略时用工坊页正在编辑的配置），修改实时保存到配置文件。",
+        "内核正在使用的配置被修改后，内核仍运行修改前的配置，直到用户在工坊页点「应用到内核」。",
+        "连接/断开、切换配置文件、模式和节点等运行时控制默认关闭，需要用户在 Sarrange「设置 → MCP」中允许。",
+      ].join("\n"),
+      listTools: mcpTools,
+      unknownTool: (name) => (mcpRuntimeTools().some((tool) => tool.name === name)
+        ? `${name} 属于运行时控制，当前未允许：请用户在 Sarrange「设置 → MCP」中打开「允许 AI 控制内核」`
+        : ""),
+      async callTool(tool, args) {
+        try {
+          return mcpLib.toolResult(await tool.run(args));
+        } catch (error) {
+          return mcpLib.toolError(error);
+        }
+      },
+    });
+    return app.mcpRpc;
+  }
+
+  function mcpTools() {
+    app.mcpWorkshopTools ??= mcpLib.createWorkshopTools().map((tool) => ({
+      ...tool,
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: {
+          profile: { type: "string", description: "工坊配置文件的 id 或名称；省略时用工坊页正在编辑的配置，或正在使用的工坊配置" },
+          ...tool.inputSchema.properties,
+        },
+      },
+      run: (args) => withWorkshopProfile(args.profile, (api) => tool.run(api, args)),
+    }));
+    return [...mcpClientTools(), ...app.mcpWorkshopTools, ...(app.index.settings.mcp.allowRuntime ? mcpRuntimeTools() : [])];
+  }
+
+  function profileFor(ref) {
+    const profile = ref ? profileById(ref) || app.index.profiles.find((item) => item.name === ref) : selectedProfile();
+    if (!profile) throw new Error(ref ? `没有 id 或名称为「${ref}」的配置文件，先用 list_profiles 查看` : "还没有正在使用的配置文件");
+    return profile;
+  }
+
+  function workshopProfileFor(ref) {
+    const workshops = app.index.profiles.filter((profile) => profile.kind === "workshop");
+    if (ref) {
+      const profile = workshops.find((item) => item.id === ref) || workshops.find((item) => item.name === ref);
+      if (!profile) throw new Error(`没有 id 或名称为「${ref}」的工坊配置，先用 list_profiles 查看`);
+      return profile;
+    }
+    const editing = profileById(app.workshopEditing);
+    if (editing?.kind === "workshop") return editing;
+    if (selectedProfile()?.kind === "workshop") return selectedProfile();
+    if (workshops.length === 1) return workshops[0];
+    throw new Error(workshops.length ? "有多个工坊配置，请用 profile 参数指定（list_profiles 查看）" : "还没有工坊配置，先用 create_workshop_profile 新建");
+  }
+
+  // Loads the profile into the workshop frame (the workshop page follows),
+  // runs the tool on its editing API and saves the regenerated config.
+  async function withWorkshopProfile(ref, work) {
+    const profile = workshopProfileFor(ref);
+    app.workshopEditing = profile.id;
+    await loadWorkshopFrame(profile.id);
+    const api = els.workshopFrame.contentWindow?.__SINGBOX_WORKSHOP__?.editing;
+    if (!api) throw new Error("配置工坊没有加载，请重试");
+    const result = await work(api);
+    // Saves are debounced; write now so the profile file, and the next
+    // apply, have the edit before the assistant hears back.
+    await flushWorkshopSaves(true);
+    renderWorkshopBar();
+    const unapplied = profile.id === app.index.selected && app.status?.running && app.workshopUnapplied;
+    return {
+      profile: { id: profile.id, name: profile.name },
+      ...result,
+      ...(unapplied ? { note: `已保存到配置文件。内核仍在运行修改前的配置，用户在工坊页点「应用到内核」${app.index.settings.mcp.allowRuntime ? "或调用 apply_config " : ""}后生效。` } : {}),
+    };
+  }
+
+  function profileSummary(profile) {
+    return {
+      id: profile.id,
+      name: profile.name,
+      kind: profile.kind,
+      selected: profile.id === app.index.selected,
+      ...(profile.updatedAt ? { updatedAt: new Date(profile.updatedAt).toISOString() } : {}),
+      ...(profile.kind === "remote" ? { url: mcpLib.redactUrl(profile.url), autoUpdate: profile.autoUpdate !== false, ...(profile.lastError ? { lastError: profile.lastError } : {}) } : {}),
+    };
+  }
+
+  function coreSummary() {
+    const status = app.status || {};
+    return {
+      running: Boolean(status.running),
+      version: status.version || "",
+      ...(status.running && app.mode ? { mode: app.mode } : {}),
+      ...(app.error ? { error: app.error.split("\n")[0] } : {}),
+    };
+  }
+
+  function mcpClientTools() {
+    return [
+      {
+        name: "client_status",
+        title: "客户端状态",
+        description: "Sarrange 与内核的状态：内核是否运行、版本与模式、正在使用的配置文件、工坊中是否有未应用到内核的修改、是否允许运行时控制。",
+        inputSchema: { type: "object", properties: {} },
+        annotations: { readOnlyHint: true },
+        run: () => ({
+          client: CLIENT_VERSION,
+          core: coreSummary(),
+          selectedProfile: selectedProfile() ? profileSummary(selectedProfile()) : null,
+          workshopUnapplied: Boolean(app.workshopUnapplied),
+          runtimeControl: app.index.settings.mcp.allowRuntime,
+        }),
+      },
+      {
+        name: "list_profiles",
+        title: "列出配置文件",
+        description: "列出全部配置文件：id、名称、类型（workshop 工坊 / local 本地 / remote 远程）、是否正在使用。工坊工具只能编辑 workshop 类型。",
+        inputSchema: { type: "object", properties: {} },
+        annotations: { readOnlyHint: true },
+        run: () => ({ profiles: app.index.profiles.map(profileSummary) }),
+      },
+      {
+        name: "create_workshop_profile",
+        title: "新建工坊配置",
+        description: "新建一个「工坊」配置文件（默认模板），之后用工坊工具的 profile 参数编辑它。不会切换正在使用的配置。",
+        inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+        async run(args) {
+          const name = String(args.name || "").trim();
+          if (!name) throw new Error("name 不能为空");
+          const profile = { id: newProfileId(), name, kind: "workshop", updatedAt: Date.now() };
+          await createProfile(profile);
+          render();
+          return withWorkshopProfile(profile.id, () => ({ created: true }));
+        },
+      },
+      {
+        name: "get_profile_config",
+        title: "查看配置文件内容",
+        description: "读取任一配置文件（工坊、本地或远程）当前保存的 sing-box 配置：概况，以及 sections 指定的顶层段（如 dns、route、outbounds，或 all），凭据显示为 <hidden>。",
+        inputSchema: {
+          type: "object",
+          properties: {
+            profile: { type: "string", description: "配置文件 id 或名称；省略为正在使用的配置" },
+            sections: { type: "array", items: { type: "string" } },
+          },
+        },
+        annotations: { readOnlyHint: true },
+        async run(args) {
+          const profile = profileFor(args.profile);
+          await flushWorkshopSaves(true);
+          const config = safeParse(await invoke("profile_read", { id: profile.id }).catch(() => ""));
+          if (!config || typeof config !== "object") throw new Error(`配置「${profile.name}」还没有内容或不是合法 JSON`);
+          return {
+            profile: profileSummary(profile),
+            summary: mcpLib.summarizeConfig(config),
+            ...(Array.isArray(args.sections) && args.sections.length ? { config: mcpLib.pickSections(config, args.sections) } : {}),
+          };
+        },
+      },
+    ];
+  }
+
+  // Only with settings.mcp.allowRuntime: these change what the core runs.
+  function mcpRuntimeTools() {
+    const requireRunning = () => {
+      if (!app.status?.running) throw new Error("内核未运行");
+    };
+    const groupFor = (name) => {
+      const group = app.proxies?.[name];
+      if (!group || !Array.isArray(group.all)) throw new Error(`没有分组「${name}」，先用 list_proxy_groups 查看`);
+      return group;
+    };
+    return [
+      {
+        name: "use_profile",
+        title: "切换配置文件",
+        description: "切换正在使用的配置文件；内核运行中时会用新配置重启内核，连接会短暂中断。",
+        inputSchema: { type: "object", properties: { profile: { type: "string", description: "配置文件 id 或名称" } }, required: ["profile"] },
+        annotations: { destructiveHint: true },
+        async run(args) {
+          const profile = profileFor(args.profile);
+          await selectProfile(profile.id);
+          return { selectedProfile: profileSummary(profile), core: coreSummary() };
+        },
+      },
+      {
+        name: "connect",
+        title: "连接",
+        description: "用正在使用的配置文件启动内核（先 sing-box check）。",
+        inputSchema: { type: "object", properties: {} },
+        async run() {
+          await applyActive(true);
+          return { core: coreSummary() };
+        },
+      },
+      {
+        name: "disconnect",
+        title: "断开",
+        description: "停止内核，系统代理与 TUN 随之断开。",
+        inputSchema: { type: "object", properties: {} },
+        annotations: { destructiveHint: true },
+        async run() {
+          await stopCore();
+          return { core: coreSummary() };
+        },
+      },
+      {
+        name: "apply_config",
+        title: "应用到内核",
+        description: "把正在使用的配置文件的最新内容应用到运行中的内核：sing-box check 通过后重启内核，连接会短暂中断；校验失败时内核保持原样。",
+        inputSchema: { type: "object", properties: {} },
+        annotations: { destructiveHint: true },
+        async run() {
+          requireRunning();
+          await applyActive(false);
+          return { core: coreSummary() };
+        },
+      },
+      {
+        name: "set_mode",
+        title: "切换模式",
+        description: "切换 Clash 模式（如 Rule、Global、Direct）。",
+        inputSchema: { type: "object", properties: { mode: { type: "string" } }, required: ["mode"] },
+        async run(args) {
+          requireRunning();
+          await refreshRuntime();
+          if (app.modes.length && !app.modes.includes(args.mode)) throw new Error(`可选模式：${app.modes.join(" / ")}`);
+          await clashApi("PATCH", "/configs", { mode: args.mode });
+          app.mode = args.mode;
+          render();
+          return { mode: app.mode };
+        },
+      },
+      {
+        name: "list_proxy_groups",
+        title: "列出分组",
+        description: "运行中内核的分组：类型、当前选中的成员和各成员最近一次延迟（毫秒，0 表示未测，-1 表示失败）。",
+        inputSchema: { type: "object", properties: {} },
+        annotations: { readOnlyHint: true },
+        async run() {
+          requireRunning();
+          await refreshRuntime();
+          return {
+            groups: groupEntries().map(([name, group]) => ({
+              name,
+              type: group.type,
+              now: group.now,
+              members: group.all.map((member) => ({ name: member, delay: delayOf(member) })),
+            })),
+          };
+        },
+      },
+      {
+        name: "select_proxy",
+        title: "选择节点",
+        description: "为 selector 分组选择成员（节点或子分组）。",
+        inputSchema: { type: "object", properties: { group: { type: "string" }, name: { type: "string" } }, required: ["group", "name"] },
+        async run(args) {
+          requireRunning();
+          await refreshRuntime();
+          const group = groupFor(args.group);
+          if (group.type !== "Selector") throw new Error("只能为 selector 分组选择成员");
+          if (!group.all.includes(args.name)) throw new Error(`「${args.name}」不是该分组的成员`);
+          await clashApi("PUT", `/proxies/${encodeURIComponent(args.group)}`, { name: args.name });
+          group.now = args.name;
+          render();
+          return { group: args.group, now: args.name };
+        },
+      },
+      {
+        name: "test_latency",
+        title: "测延迟",
+        description: "逐个测试分组成员的延迟（不切换节点）；groups 省略时测试全部分组。",
+        inputSchema: { type: "object", properties: { groups: { type: "array", items: { type: "string" } } } },
+        async run(args) {
+          requireRunning();
+          await refreshRuntime();
+          const names = Array.isArray(args.groups) && args.groups.length ? args.groups : groupEntries().map(([name]) => name);
+          const members = [...new Set(names.flatMap((name) => groupFor(name).all))];
+          await testGroups(names);
+          return { delays: Object.fromEntries(members.map((member) => [member, delayOf(member)])) };
+        },
+      },
+    ];
+  }
+
+  function renderMcpSettings() {
+    const mcp = app.index.settings.mcp;
+    const info = app.mcpInfo;
+    if (!mcpLib) return "";
+    return `
+      <section class="card settings">
+        <h2>MCP</h2>
+        ${mcpSettingRow("enabled", "开启 MCP", "让 Claude 等 AI 助手通过 MCP 查看和编辑工坊配置文件。只监听本机 127.0.0.1，需要访问令牌。", mcp.enabled)}
+        ${mcpSettingRow("allowRuntime", "允许 AI 控制内核", "额外开放连接/断开、切换配置文件、模式和节点、测延迟。默认关闭，避免 AI 的操作导致断网；关闭时 AI 修改正在使用的配置也不会自动应用到内核。", mcp.allowRuntime)}
+        ${mcp.enabled ? `
+          <div class="setting-row">
+            <div><strong>状态</strong><span>${info?.running ? `监听中 · <span class="mono">${esc(info.url)}</span>` : esc(info?.error || "正在启动…")}</span></div>
+          </div>
+          <div class="setting-row column">
+            <div><strong>接入</strong><span>推荐让 MCP 客户端启动 <code>sarrange.exe --mcp</code>：它连接正在运行的 Sarrange，自动读取访问令牌。也可以用 HTTP 直接连接。</span></div>
+            ${mcpSnippet("claude", "Claude Code", mcpCommand("claude"))}
+            ${mcpSnippet("json", "其他客户端", mcpCommand("json"))}
+            ${mcpSnippet("http", "HTTP", `${info?.url || ""}（Authorization: Bearer 令牌）`)}
+          </div>
+          <div class="setting-row column">
+            <div><strong>端口</strong><span>HTTP 端点使用的本机端口。修改后，用 HTTP 接入的客户端需要同步修改；<code>--mcp</code> 方式自动跟随。</span></div>
+            <div class="inline">
+              <input id="mcpPort" type="number" min="1024" max="65535" value="${esc(mcp.port)}" />
+              <button class="btn" data-action="mcp-save-port">保存</button>
+            </div>
+          </div>` : ""}
+      </section>
+    `;
+  }
+
+  function mcpSettingRow(key, title, hint, checked) {
+    return `
+      <label class="setting-row">
+        <div><strong>${esc(title)}</strong><span>${esc(hint)}</span></div>
+        <input type="checkbox" class="switch" data-change="mcp-setting" data-key="${key}" ${checked ? "checked" : ""} />
+      </label>
+    `;
+  }
+
+  function mcpCommand(kind) {
+    const exe = app.mcpInfo?.exe || "sarrange.exe";
+    if (kind === "claude") return `claude mcp add sarrange -- "${exe}" --mcp`;
+    if (kind === "json") return JSON.stringify({ mcpServers: { sarrange: { command: exe, args: ["--mcp"] } } }, null, 2);
+    return `claude mcp add --transport http sarrange ${app.mcpInfo?.url || ""} --header "Authorization: Bearer ${app.mcpInfo?.token || ""}"`;
+  }
+
+  // The HTTP snippet hides the token on screen; its copy button includes it.
+  function mcpSnippet(kind, label, shown) {
+    return `
+      <div class="mcp-snippet">
+        <span class="muted small">${esc(label)}</span>
+        <code>${esc(shown)}</code>
+        <button class="btn small" data-action="mcp-copy" data-id="${kind}">复制</button>
+      </div>
+    `;
+  }
+
   // ---- theme ---------------------------------------------------------------
 
   function darkQuery() {
@@ -1736,9 +2152,10 @@
           <button class="btn danger" data-action="clear-cache" ${status.running ? "disabled" : ""}>清除</button>
         </div>
       </section>
+      ${renderMcpSettings()}
       <section class="card settings">
         <h2>关于</h2>
-        <div class="setting-row"><div><strong>Sarrange 0.2.1</strong><span>使用官方 sing-box 内核，内置配置工坊。Sarrange 不是 SagerNet 官方项目，与 SagerNet 无关。</span></div></div>
+        <div class="setting-row"><div><strong>Sarrange ${esc(CLIENT_VERSION)}</strong><span>使用官方 sing-box 内核，内置配置工坊。Sarrange 不是 SagerNet 官方项目，与 SagerNet 无关。</span></div></div>
       </section>
     `;
   }

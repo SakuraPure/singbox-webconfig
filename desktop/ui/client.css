@@ -281,6 +281,9 @@ label.switch-row, label.setting-row { cursor: pointer; }
 .setting-row.column { flex-direction: column; align-items: stretch; }
 .inline { display: flex; gap: 8px; }
 .inline input { flex: 1 1 auto; }
+.mcp-snippet { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; gap: 10px; align-items: start; }
+.mcp-snippet > span { padding-top: 6px; }
+.mcp-snippet code { padding: 6px 8px; white-space: pre-wrap; word-break: break-all; line-height: 1.5; }
 
 /* ---------- Dialog & toast ---------- */
 
