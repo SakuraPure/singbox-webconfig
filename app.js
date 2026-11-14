@@ -145,6 +145,12 @@
     { value: "ipv6_only", label: "ipv6_only" },
   ];
 
+  const dnsIpv6ModeOptions = [
+    ["allow", "正常解析"],
+    ["reject", "拒绝（reject）"],
+    ["predefined", "返回空记录（NOERROR）"],
+  ];
+
   const DNS_PRESET_RULESETS = [
     { type: "geosite", name: "private" },
     { type: "geosite", name: "cn" },
@@ -159,7 +165,7 @@
     "enableDns", "dnsStrategy", "localDns", "remoteDns", "backupDns", "dnsFinal", "defaultDomainResolver",
     "dnsRemoteDetour", "dnsBackupDetour", "dnsRemoteDomainResolver", "dnsBackupDomainResolver", "dnsBackupEnabled",
     "dnsUseArchitectureRules", "enableDnsHosts", "dnsHosts",
-    "dnsTimeout", "dnsCacheCapacity", "dnsOptimistic", "dnsOptimisticTimeout", "dnsRejectIpv6", "dnsRejectQueryTypes",
+    "dnsTimeout", "dnsCacheCapacity", "dnsOptimistic", "dnsOptimisticTimeout", "dnsIpv6Mode", "dnsRejectQueryTypes",
     "dnsRejectNonAddressQueries", "dnsLocalRuleSets", "dnsFakeIpRuleSets", "dnsRejectRuleSets", "dnsEvaluateRuleSets",
     "dnsResponseRejectPrivate", "dnsOfflineFakeIpFallback", "dnsFakeIpAddressOnly", "fakeIpRewriteTtl", "fakeIp", "fakeIpV4",
     "fakeIpV6", "dnsHijack", "blockQuic", "blockDnsPorts", "dnsBypassPorts", "blockKnownDnsBypass", "dnsBypassRuleSets",
@@ -201,7 +207,7 @@
         enableDnsHosts: true,
         dnsHosts: "dns.alidns.com=223.5.5.5,223.6.6.6; cloudflare-dns.com=1.1.1.1,1.0.0.1; dns.google=8.8.8.8,8.8.4.4",
         dnsTimeout: "5s",
-        dnsRejectIpv6: true,
+        dnsIpv6Mode: "reject",
         dnsRejectQueryTypes: "SVCB, HTTPS, PTR",
         dnsRejectNonAddressQueries: true,
         dnsLocalRuleSets: "geosite-private, geosite-cn",
@@ -263,7 +269,7 @@
         enableDnsHosts: true,
         dnsHosts: "dns.alidns.com=223.5.5.5,223.6.6.6; cloudflare-dns.com=1.1.1.1,1.0.0.1; dns.google=8.8.8.8,8.8.4.4",
         dnsTimeout: "5s",
-        dnsRejectIpv6: false,
+        dnsIpv6Mode: "allow",
         dnsRejectQueryTypes: "",
         dnsRejectNonAddressQueries: false,
         dnsLocalRuleSets: "geosite-private, geosite-cn",
@@ -600,7 +606,7 @@
         dnsCacheCapacity: 16384,
         dnsOptimistic: true,
         dnsOptimisticTimeout: "5m",
-        dnsRejectIpv6: false,
+        dnsIpv6Mode: "allow",
         dnsRejectQueryTypes: "SVCB, HTTPS, PTR",
         dnsRejectNonAddressQueries: false,
         dnsLocalRuleSets: "private, geosite-cn, geoip-cn, cn, microsoft-cn, apple-cn, games-cn",
@@ -1522,7 +1528,7 @@
           </div>
           <div class="field-grid three" style="margin-top: 14px;">
             ${checkboxField("启用规则模板", "settings.dnsUseArchitectureRules", architectureEnabled, "", "关闭后只保留基础 DNS 服务器和通用拒绝规则。")}
-            ${checkboxField("拒绝 IPv6 DNS", "settings.dnsRejectIpv6", state.settings.dnsRejectIpv6, "", "拒绝 AAAA/IPv6 查询，适合没有稳定 IPv6 的网络。")}
+            ${selectField("IPv6 DNS 查询", "settings.dnsIpv6Mode", state.settings.dnsIpv6Mode, dnsIpv6ModeOptions, "", "处理 AAAA/IPv6 查询，适合没有稳定 IPv6 的网络。reject 回 REFUSED；返回空记录用 predefined 回 NOERROR 空应答，应用会直接改用 IPv4，不会当作解析失败重试。")}
             ${textField("拒绝查询类型", "settings.dnsRejectQueryTypes", state.settings.dnsRejectQueryTypes, "", "", "拒绝 SVCB/HTTPS/PTR 等容易泄露或影响兼容的类型。")}
             ${checkboxField("拒绝非 A/AAAA", "settings.dnsRejectNonAddressQueries", state.settings.dnsRejectNonAddressQueries, "", "只允许地址查询，TXT/MX/NS 等会被拒绝。")}
             ${checkboxField("响应私有 IP 拒绝", "settings.dnsResponseRejectPrivate", state.settings.dnsResponseRejectPrivate, "", "evaluate 后如果返回私有 IP，用 match_response 拒绝污染结果。")}
@@ -1692,8 +1698,8 @@
     link("entry:hijack", rules.length ? "rule:0" : "rule:final", "query");
     rules.forEach((rule, index) => {
       const action = rule.action || "route";
-      const tone = { reject: "red", evaluate: "amber", route: "blue" }[action] || "";
-      add("rule", `rule:${index}`, `#${index + 1} ${action}${rule.server ? ` → ${rule.server}` : ""}`, describeDnsGraphMatch(rule), tone);
+      const tone = { reject: "red", predefined: "red", evaluate: "amber", route: "blue" }[action] || "";
+      add("rule", `rule:${index}`, `#${index + 1} ${action}${rule.rcode ? ` ${rule.rcode}` : ""}${rule.server ? ` → ${rule.server}` : ""}`, describeDnsGraphMatch(rule), tone);
       if (rule.server) link(`rule:${index}`, `server:${rule.server}`, action === "evaluate" ? "evaluate" : "route");
       link(`rule:${index}`, index + 1 < rules.length ? `rule:${index + 1}` : "rule:final", "next");
     });
@@ -1742,7 +1748,7 @@
     if (rule.type === "logical") {
       return (rule.rules || []).map(describeDnsGraphMatch).join(rule.mode === "and" ? " 且 " : " 或 ");
     }
-    const skip = new Set(["type", "action", "server", "outbound", "rewrite_ttl", "disable_cache", "client_subnet", "strategy", "timeout", "method", "no_drop"]);
+    const skip = new Set(["type", "action", "server", "outbound", "rewrite_ttl", "disable_cache", "client_subnet", "strategy", "timeout", "method", "no_drop", "rcode", "answer", "ns", "extra"]);
     const parts = Object.entries(rule)
       .filter(([key]) => !skip.has(key))
       .map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(", ") : typeof value === "object" ? JSON.stringify(value) : value}`);
@@ -3143,10 +3149,16 @@
       dns.rules.push({ action: "route-options", remove_client_subnet: true });
     }
 
-    if (state.settings.dnsRejectIpv6) {
+    if (state.settings.dnsIpv6Mode === "reject") {
       dns.rules.push({
         ip_version: 6,
         action: "reject",
+      });
+    } else if (state.settings.dnsIpv6Mode === "predefined") {
+      dns.rules.push({
+        ip_version: 6,
+        action: "predefined",
+        rcode: "NOERROR",
       });
     }
 
@@ -7122,6 +7134,7 @@
     if (!["both", "protocol", "port"].includes(merged.settings.dnsHijackMode)) merged.settings.dnsHijackMode = "both";
     if (!["direct", "outbound", "follow"].includes(merged.settings.ntpRouteMode)) merged.settings.ntpRouteMode = "direct";
     if (!["after_user", "global"].includes(merged.settings.firewallScope)) merged.settings.firewallScope = "after_user";
+    migrateDnsIpv6Mode(merged.settings, next.settings || {});
 
     merged.settings.dnsFinal = dnsAvailableTagOrFallback(merged.settings.dnsFinal || defaults.settings.dnsFinal, defaults.settings.dnsFinal, merged.settings);
     if (merged.settings.defaultDomainResolver) {
@@ -7221,12 +7234,23 @@
     };
   }
 
+  // dnsIpv6Mode replaced the boolean dnsRejectIpv6; older states and DNS preset
+  // files only carry the boolean, so derive the mode from it when absent.
+  function migrateDnsIpv6Mode(settings, source) {
+    if (!Object.prototype.hasOwnProperty.call(source, "dnsIpv6Mode") && "dnsRejectIpv6" in source) {
+      settings.dnsIpv6Mode = source.dnsRejectIpv6 ? "reject" : "allow";
+    }
+    if (!dnsIpv6ModeOptions.some(([value]) => value === settings.dnsIpv6Mode)) settings.dnsIpv6Mode = "allow";
+    delete settings.dnsRejectIpv6;
+  }
+
   function normalizeDnsPreset(item, options = {}) {
     if (!item || typeof item !== "object" || !item.settings || typeof item.settings !== "object" || Array.isArray(item.settings)) return null;
     const settings = {};
     for (const key of DNS_PRESET_SETTING_KEYS) {
       if (Object.prototype.hasOwnProperty.call(item.settings, key)) settings[key] = clone(item.settings[key]);
     }
+    if ("dnsIpv6Mode" in settings || "dnsRejectIpv6" in item.settings) migrateDnsIpv6Mode(settings, item.settings);
     if (!Object.keys(settings).length) return null;
 
     const ruleSets = Array.isArray(item.ruleSets)

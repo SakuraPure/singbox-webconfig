@@ -53,6 +53,7 @@ node smoke-test.mjs
 - 每个 remote 规则集可在规则页单独选择 `DIRECT`、节点或分流组作为下载出站；相同出站自动复用同一个 `http_client`，local/inline 不创建下载 client。
 - DNS 页的规则集条件从规则页已有条目中多选，选择器会显示 tag、remote/local/inline 类型和启用状态，不再依赖手动输入标签。
 - DNS 使用独立架构页生成 1.14 兼容结构：默认包含 `hosts_fix`、`local-dns`、`fakeip`、`ggdns`、`backup-dns`，远程 DoH 使用 `domain_resolver` 自举；DNS 规则使用 `action: "route"`、`action: "evaluate"`、`action: "reject"` 和 `match_response`，不再依赖旧式 `server` 字段语义。
+- DNS 页「IPv6 DNS 查询」可选正常解析、拒绝（`{ "ip_version": 6, "action": "reject" }`，回 REFUSED）或返回空记录（`{ "ip_version": 6, "action": "predefined", "rcode": "NOERROR" }`，应用拿到空 AAAA 后直接用 IPv4）。规则位于 DNS 规则最前；旧状态与 DNS 预设中的 `dnsRejectIpv6` 会自动迁移为「拒绝」。
 - 严格预设以 Fake-IP 为默认地址解析并拒绝 STUN/DTLS；游戏预设关闭 Fake-IP、使用代理 DoH 返回真实 IP，并把 STUN/DTLS 强制送往不含 DIRECT 的 `DNS-PROXY`。
 - 新增“游戏优化2.0”（内部 ID 保持 `gaming_direct` 以兼容已有引用）：STUN/DTLS 优先强制送往 `DNS-PROXY`，普通游戏流量继续遵循用户分流规则和最终出站。保留真实 IP 解析、QUIC 和用户规则之后的高危端口拦截；无需填写游戏或加速器名单。代理节点需要支持 UDP，依赖 STUN/DTLS 的游戏或语音仍可能受节点连通性影响。
 - 新预设清除内置 DNS 查询的 ECS；缺失的路由出口生成拒绝动作，最终出口缺失时添加兜底拒绝规则，空分组不回退 DIRECT。显式直连规则和 Direct 模式仍有效。应用内置预设会清理 DNS-PROXY 的嵌套直连、缺失或循环分组路径。

@@ -1488,6 +1488,39 @@ if ("set_system_proxy" in (noModeConfig.inbounds.find((inbound) => inbound.type 
   throw new Error("Expected no set_system_proxy by default");
 }
 
+// IPv6 DNS handling: allow / reject / predefined NOERROR, and migration of the old dnsRejectIpv6 boolean.
+const ipv6DnsRules = (mode) => {
+  reloadedApi.updateSettings({ enableDns: true, dnsIpv6Mode: mode });
+  return reloadedApi.buildConfig().dns.rules.filter((rule) => rule.ip_version === 6);
+};
+if (ipv6DnsRules("allow").length) throw new Error("Expected no ip_version DNS rule when IPv6 DNS is allowed");
+if (JSON.stringify(ipv6DnsRules("reject")) !== JSON.stringify([{ ip_version: 6, action: "reject" }])) {
+  throw new Error("Expected IPv6 DNS reject mode to emit ip_version 6 reject");
+}
+if (JSON.stringify(ipv6DnsRules("predefined")) !== JSON.stringify([{ ip_version: 6, action: "predefined", rcode: "NOERROR" }])) {
+  throw new Error("Expected IPv6 DNS predefined mode to emit ip_version 6 predefined NOERROR");
+}
+if (!reloadedApi.buildDnsGraph(reloadedApi.buildConfig()).nodes.some((node) => node.title.includes("predefined NOERROR") && node.detail === "ip_version: 6")) {
+  throw new Error("Expected DNS graph to label the predefined NOERROR rule");
+}
+for (const [settings, expected] of [
+  [{ dnsRejectIpv6: true }, "reject"],
+  [{ dnsRejectIpv6: false }, "allow"],
+  [{ dnsRejectIpv6: true, dnsIpv6Mode: "predefined" }, "predefined"],
+  [{ dnsIpv6Mode: "bogus" }, "allow"],
+]) {
+  const migrated = reloadedApi.normalizeState({ settings }).settings;
+  if (migrated.dnsIpv6Mode !== expected || "dnsRejectIpv6" in migrated) {
+    throw new Error(`Expected ${JSON.stringify(settings)} to normalize to dnsIpv6Mode ${expected}, got ${migrated.dnsIpv6Mode}`);
+  }
+}
+reloadedApi.importDnsPresetPayload({ preset: { id: "legacy-ipv6-preset", name: "Legacy IPv6", settings: { dnsRejectIpv6: true } } });
+const legacyIpv6Preset = reloadedApi.getState().savedDnsPresets.find((preset) => preset.id === "legacy-ipv6-preset");
+if (legacyIpv6Preset?.settings.dnsIpv6Mode !== "reject" || "dnsRejectIpv6" in legacyIpv6Preset.settings) {
+  throw new Error("Expected legacy DNS preset dnsRejectIpv6 to migrate to dnsIpv6Mode reject");
+}
+reloadedApi.updateSettings({ dnsIpv6Mode: "allow" });
+
 // Desktop client: the workshop target follows the core version.
 for (const [version, target] of [["1.15.0-alpha.13", "1.15.x"], ["1.16.0-beta.1", "1.15.x"], ["1.14.4", "1.14+"], ["1.13.11", "1.13+"], ["1.11.0", null], ["", null]]) {
   if (reloadedApi.targetForCoreVersion(version) !== target) {
