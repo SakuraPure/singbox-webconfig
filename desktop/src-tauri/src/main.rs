@@ -191,6 +191,30 @@ fn open_url(url: String) -> Result<(), String> {
     std::process::Command::new(program).arg(url).spawn().map(|_| ()).map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+async fn save_text_file(
+    window: tauri::WebviewWindow,
+    default_name: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    let hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let hwnd = {
+        let _ = window;
+        0isize
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = platform::save_file_dialog(hwnd, &default_name)? else {
+            return Ok(None);
+        };
+        std::fs::write(&path, content.as_bytes()).map_err(|error| error.to_string())?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 fn main() {
     // `--mcp`: a stdio bridge an MCP client launches; it talks to the
     // running instance and never starts a window or takes the instance lock.
@@ -250,6 +274,7 @@ fn main() {
             show_window,
             open_data_dir,
             open_url,
+            save_text_file,
             mcp_configure,
             mcp_respond,
         ])

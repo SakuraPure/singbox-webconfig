@@ -3,12 +3,14 @@
 
 #[cfg(windows)]
 mod imp {
-    use std::os::windows::ffi::OsStrExt;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::io::AsRawHandle;
+    use std::path::{Path, PathBuf};
     use std::process::Child;
     use std::sync::OnceLock;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
     use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
     use windows_sys::Win32::System::Console::{
         AttachConsole, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler, CTRL_BREAK_EVENT,
@@ -20,6 +22,10 @@ mod imp {
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP,
         CREATE_NO_WINDOW, PROCESS_SYNCHRONIZE,
+    };
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        CommDlgExtendedError, GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+        OPENFILENAMEW,
     };
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -135,10 +141,53 @@ mod imp {
             }
         }
     }
+
+    pub fn save_file_dialog(hwnd: isize, default_name: &str) -> Result<Option<PathBuf>, String> {
+        let safe_name = super::sanitize_file_name(default_name);
+        let ext = Path::new(&safe_name)
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.to_ascii_lowercase());
+        let (filter_text, def_ext_text): (&str, Option<&str>) = match ext.as_deref() {
+            Some("json") => ("JSON 文件 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0\0", Some("json\0")),
+            Some("log") => ("日志文件 (*.log)\0*.log\0文本文件 (*.txt)\0*.txt\0所有文件 (*.*)\0*.*\0\0", Some("log\0")),
+            Some("txt") => ("文本文件 (*.txt)\0*.txt\0所有文件 (*.*)\0*.*\0\0", Some("txt\0")),
+            _ => ("所有文件 (*.*)\0*.*\0\0", None),
+        };
+        let filter: Vec<u16> = filter_text.encode_utf16().collect();
+        let def_ext: Option<Vec<u16>> = def_ext_text.map(|value| value.encode_utf16().collect());
+        let mut file_buf = vec![0u16; 4096];
+        let initial: Vec<u16> = safe_name.encode_utf16().collect();
+        let copy_len = initial.len().min(file_buf.len().saturating_sub(1));
+        file_buf[..copy_len].copy_from_slice(&initial[..copy_len]);
+
+        let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = hwnd as HWND;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = file_buf.as_mut_ptr();
+        ofn.nMaxFile = file_buf.len() as u32;
+        ofn.lpstrDefExt = def_ext.as_ref().map_or(std::ptr::null(), |value| value.as_ptr());
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+        let ok = unsafe { GetSaveFileNameW(&mut ofn) } != 0;
+        if ok {
+            let end = file_buf.iter().position(|&ch| ch == 0).unwrap_or(file_buf.len());
+            return Ok(Some(PathBuf::from(OsString::from_wide(&file_buf[..end]))));
+        }
+        let err = unsafe { CommDlgExtendedError() };
+        if err == 0 {
+            Ok(None)
+        } else {
+            Err(format!("无法打开保存对话框 (0x{err:04x})"))
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod imp {
+    use std::path::PathBuf;
     use std::process::Child;
 
     pub const CORE_CREATION_FLAGS: u32 = 0;
@@ -154,6 +203,42 @@ mod imp {
         Err("仅支持 Windows".into())
     }
     pub fn wait_for_pid(_pid: u32, _timeout_ms: u32) {}
+    pub fn save_file_dialog(_hwnd: isize, _default_name: &str) -> Result<Option<PathBuf>, String> {
+        Err("仅支持 Windows".into())
+    }
+}
+
+pub fn sanitize_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_end_matches(|ch| ch == '.' || ch == ' ');
+    if trimmed.is_empty() {
+        "config.json".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 pub use imp::*;
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_file_name;
+
+    #[test]
+    fn sanitizes_windows_filename_characters() {
+        assert_eq!(sanitize_file_name("config.json"), "config.json");
+        assert_eq!(sanitize_file_name("a/b:c*?.json "), "a_b_c__.json");
+        assert_eq!(sanitize_file_name("   "), "config.json");
+        assert_eq!(sanitize_file_name("..."), "config.json");
+    }
+}

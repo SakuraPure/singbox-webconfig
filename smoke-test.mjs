@@ -1460,6 +1460,40 @@ for (const [version, target] of [["1.15.0-alpha.13", "1.15.x"], ["1.16.0-beta.1"
   const folder = await runTool("save_item", { kind: "nodeFolders", values: { name: "MCP 文件夹" } });
   const folderRemoved = await runTool("delete_items", { kind: "nodeFolders", ids: [folder.saved.id] });
   if (folderRemoved.removed[0] !== folder.saved.id) throw new Error("Expected folders to be deleted through MCP without a confirmation dialog");
+
+  const savedFiles = [];
+  let cancelNextSave = false;
+  host.saveFile = async (name, text) => {
+    savedFiles.push([name, text]);
+    if (cancelNextSave) return { saved: false, path: null };
+    return { saved: true, path: `C:\\exports\\${name}` };
+  };
+  embedded.api.downloadConfig();
+  embedded.api.downloadAndroidConfig();
+  embedded.api.downloadIosConfig();
+  embedded.api.exportState();
+  await Promise.resolve();
+  if (
+    savedFiles.map(([name]) => name).join(",") !==
+    "config.json,config.android.json,config.ios.json,singbox-webconfig-state.json"
+  ) {
+    throw new Error(`Expected embedded download/export to delegate via host.saveFile, got: ${savedFiles.map(([n]) => n).join(",")}`);
+  }
+  const exportedConfig = JSON.parse(savedFiles[0][1]);
+  if (!Array.isArray(exportedConfig.inbounds) || !Array.isArray(exportedConfig.outbounds)) {
+    throw new Error("Expected embedded downloadConfig to emit valid config JSON");
+  }
+  const exportedState = JSON.parse(savedFiles[3][1]);
+  if (exportedState.settings?.mixedPort !== 7999) {
+    throw new Error("Expected embedded exportState to serialize current workshop state");
+  }
+  const toastCountBeforeCancel = embedded.toasts.length;
+  cancelNextSave = true;
+  embedded.api.downloadAndroidConfig();
+  await Promise.resolve();
+  if (embedded.toasts.length !== toastCountBeforeCancel) {
+    throw new Error("Expected cancelled save dialog not to show a success toast");
+  }
 }
 
 // MCP server (mcp/server.mjs): JSON-RPC over stdio driving the same headless
@@ -1611,6 +1645,53 @@ for (const [version, target] of [["1.15.0-alpha.13", "1.15.x"], ["1.16.0-beta.1"
   const leaked = ["mcp-trojan-pass", "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "mcp-sub-pass", "mcp-sub-token"].filter((secret) => transcript.some((text) => text.includes(secret)));
   if (leaked.length) throw new Error(`Expected MCP tool results to hide credentials, leaked: ${leaked.join(", ")}`);
   await rm(dir, { recursive: true, force: true });
+}
+
+// Deleting a group must automatically prune references to it from other groups
+// (members + default) and chained node detours, both in the UI and in MCP.
+{
+  const workshop = await createHeadlessWorkshop();
+  workshop.api.importText("ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388#Group-Test-Node");
+  workshop.api.replaceGroups([
+    { id: "g-auto", tag: "AUTO", type: "urltest", includeAllNodes: true, members: [], enabled: true },
+    { id: "g-proxy", tag: "PROXY", type: "selector", includeAllNodes: true, members: ["AUTO", "DIRECT"], default: "AUTO", enabled: true },
+    { id: "g-media", tag: "MEDIA", type: "selector", includeAllNodes: false, members: ["PROXY", "AUTO", "DIRECT"], default: "PROXY", enabled: true },
+    { id: "g-def-only", tag: "DEF-ONLY", type: "selector", includeAllNodes: false, members: ["DIRECT"], default: "AUTO", enabled: true },
+  ]);
+  const nodeId = workshop.api.getState().nodes[0].id;
+  workshop.api.updateNode(nodeId, { detour: "AUTO" });
+  workshop.api.deleteGroup("g-auto");
+
+  const afterUiDelete = workshop.api.getState();
+  const proxyAfterUi = afterUiDelete.groups.find((group) => group.id === "g-proxy");
+  const mediaAfterUi = afterUiDelete.groups.find((group) => group.id === "g-media");
+  const defOnlyAfterUi = afterUiDelete.groups.find((group) => group.id === "g-def-only");
+  if (
+    afterUiDelete.groups.some((group) => group.id === "g-auto") ||
+    proxyAfterUi.members.includes("AUTO") ||
+    proxyAfterUi.default !== "" ||
+    mediaAfterUi.members.includes("AUTO") ||
+    mediaAfterUi.default !== "PROXY" ||
+    defOnlyAfterUi.default !== "" ||
+    afterUiDelete.nodes[0].detour !== ""
+  ) {
+    throw new Error("Expected deleteGroup to remove all group member/default/detour dependencies on AUTO");
+  }
+  const warnings = workshop.api.validateConfig(workshop.api.buildConfig());
+  if (warnings.some((warning) => warning.includes("引用了不存在的成员 AUTO"))) {
+    throw new Error(`Expected no missing-member warning after deleting AUTO, got: ${warnings.join(" | ")}`);
+  }
+
+  const mcpDeleteResult = workshop.api.deleteItems("groups", ["g-proxy"]);
+  const afterMcpDelete = workshop.api.getState();
+  const mediaAfterMcp = afterMcpDelete.groups.find((group) => group.id === "g-media");
+  if (
+    mcpDeleteResult.droppedReferences !== 1 ||
+    mediaAfterMcp.members.includes("PROXY") ||
+    mediaAfterMcp.default !== ""
+  ) {
+    throw new Error("Expected MCP deleteItems(groups) to release other groups' dependencies on PROXY");
+  }
 }
 
 console.log("smoke test passed");

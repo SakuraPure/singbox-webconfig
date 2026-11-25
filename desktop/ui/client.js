@@ -141,6 +141,10 @@
     },
     fetch: hostFetch,
     theme: () => resolvedTheme(),
+    async saveFile(name, text) {
+      const path = await invoke("save_text_file", { defaultName: name, content: text });
+      return path ? { saved: true, path } : { saved: false, path: null };
+    },
   };
 
   async function hostFetch(url, options = {}) {
@@ -710,15 +714,13 @@
     body.scrollTop = body.scrollHeight;
   }
 
-  function downloadText(name, text, type = "text/plain") {
-    const url = URL.createObjectURL(new Blob([text], { type }));
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = name;
-    document.body.append(anchor);
-    anchor.click();
-    anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  async function downloadText(name, text, _type = "text/plain") {
+    try {
+      const path = await invoke("save_text_file", { defaultName: name, content: text });
+      if (path) toast(`已导出到 ${path}`);
+    } catch (error) {
+      toast(`导出失败：${error}`);
+    }
   }
 
   // ---- events ------------------------------------------------------------
@@ -805,12 +807,16 @@
       "profile-edit": () => editProfile(id),
       "profile-update": () => updateRemote(profileById(id)),
       "profile-copy": async () => {
+        const profile = profileById(id);
+        if (profile?.kind === "workshop") await flushWorkshopSaves();
         await navigator.clipboard.writeText(await invoke("profile_read", { id }));
         toast("已复制配置 JSON");
       },
       "profile-export": async () => {
         const profile = profileById(id);
-        downloadText(`${profile.name}.json`, await invoke("profile_read", { id }), "application/json");
+        if (!profile) return;
+        if (profile.kind === "workshop") await flushWorkshopSaves();
+        await downloadText(`${profile.name}.json`, await invoke("profile_read", { id }), "application/json");
       },
       "profile-settings": () => openProfileDialog(profileById(id)),
       "profile-delete": () => confirmDelete(profileById(id)),

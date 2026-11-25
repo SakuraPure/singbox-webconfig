@@ -4964,7 +4964,7 @@
     const previousTags = state.nodes.map((node) => node.tag);
     state.nodes = [...remainingNodes, ...importedNodes];
     state.ui.selectedNodeIds = getSelectedNodeIds();
-    pruneRemovedNodeReferences(previousTags);
+    pruneRemovedOutboundReferences(previousTags);
 
     const existingRuleSetTags = new Set(state.ruleSets.map((item) => item.tag));
     for (const ruleSet of parsed.ruleSets || []) {
@@ -6025,13 +6025,16 @@
   function exportDnsPreset(id) {
     const portable = portableDnsPreset(id);
     if (!portable) return;
-    downloadJson(`${safeFileName(portable.name || "dns-preset")}.dns-preset.json`, {
-      schema: DNS_PRESET_SCHEMA,
-      version: DNS_PRESET_VERSION,
-      exportedAt: new Date().toISOString(),
-      preset: portable,
-    });
-    showToast("DNS 预设已导出");
+    downloadJson(
+      `${safeFileName(portable.name || "dns-preset")}.dns-preset.json`,
+      {
+        schema: DNS_PRESET_SCHEMA,
+        version: DNS_PRESET_VERSION,
+        exportedAt: new Date().toISOString(),
+        preset: portable,
+      },
+      "DNS 预设已导出"
+    );
   }
 
   function exportAllDnsPresets() {
@@ -6039,13 +6042,16 @@
       showToast("还没有自定义 DNS 预设");
       return;
     }
-    downloadJson("singbox-dns-presets.json", {
-      schema: DNS_PRESET_SCHEMA,
-      version: DNS_PRESET_VERSION,
-      exportedAt: new Date().toISOString(),
-      presets: state.savedDnsPresets.map((preset) => clone(preset)),
-    });
-    showToast(`已导出 ${state.savedDnsPresets.length} 个 DNS 预设`);
+    downloadJson(
+      "singbox-dns-presets.json",
+      {
+        schema: DNS_PRESET_SCHEMA,
+        version: DNS_PRESET_VERSION,
+        exportedAt: new Date().toISOString(),
+        presets: state.savedDnsPresets.map((preset) => clone(preset)),
+      },
+      `已导出 ${state.savedDnsPresets.length} 个 DNS 预设`
+    );
   }
 
   function portableDnsPreset(id) {
@@ -6644,9 +6650,9 @@
     const removedTags = state.nodes.filter((node) => selected.has(node.id)).map((node) => node.tag);
     state.nodes = state.nodes.filter((node) => !selected.has(node.id));
     state.ui.selectedNodeIds = [];
-    const dropped = pruneRemovedNodeReferences(removedTags);
+    const dropped = pruneRemovedOutboundReferences(removedTags);
     render();
-    nodeReferenceToast("节点已删除", dropped);
+    outboundReferenceToast("节点已删除", dropped);
   }
 
   function setNodeSelected(id, selected) {
@@ -6660,10 +6666,10 @@
     render();
   }
 
-  // Group members, group defaults and chain upstreams store node tags, so any
-  // removal or rename must be mirrored there or the config references a
+  // Group members, group defaults and chain upstreams store node or group tags,
+  // so any removal or rename must be mirrored there or the config references a
   // missing outbound. Returns how many references were dropped.
-  function pruneRemovedNodeReferences(previousTags) {
+  function pruneRemovedOutboundReferences(previousTags) {
     const currentTags = new Set(state.nodes.map((node) => node.tag));
     const groupTags = new Set(state.groups.map((group) => group.tag));
     const removed = new Set([...previousTags].filter((tag) => tag && !currentTags.has(tag) && !groupTags.has(tag)));
@@ -6672,9 +6678,13 @@
     let dropped = 0;
     for (const group of state.groups) {
       const members = group.members.filter((member) => !removed.has(member));
-      dropped += group.members.length - members.length;
+      const memberDropped = group.members.length - members.length;
+      dropped += memberDropped;
       group.members = members;
-      if (removed.has(group.default)) group.default = "";
+      if (removed.has(group.default)) {
+        group.default = "";
+        if (!memberDropped) dropped += 1;
+      }
     }
     for (const node of state.nodes) {
       if (removed.has(node.detour)) {
@@ -6696,7 +6706,7 @@
     }
   }
 
-  function nodeReferenceToast(message, dropped) {
+  function outboundReferenceToast(message, dropped) {
     showToast(dropped ? `${message}，已同步移除 ${dropped} 处分流组/链式引用` : message);
   }
 
@@ -6709,9 +6719,15 @@
     state[collection] = items.filter((entry) => entry.id !== id);
     if (collection === "nodes") {
       state.ui.selectedNodeIds = getSelectedNodeIds().filter((nodeId) => nodeId !== id);
-      const dropped = pruneRemovedNodeReferences([item.tag]);
+      const dropped = pruneRemovedOutboundReferences([item.tag]);
       render();
-      nodeReferenceToast("节点已删除", dropped);
+      outboundReferenceToast("节点已删除", dropped);
+      return;
+    }
+    if (collection === "groups") {
+      const dropped = pruneRemovedOutboundReferences([item.tag]);
+      render();
+      outboundReferenceToast("分流组已删除", dropped);
       return;
     }
     render();
@@ -6751,8 +6767,7 @@
   // but normalize the TUN inbound to the Android-supported system stack and
   // remove desktop-only mixed inbound when TUN is enabled.
   function downloadAndroidConfig() {
-    downloadJson("config.android.json", buildAndroidConfig());
-    showToast("Android 配置已生成");
+    downloadJson("config.android.json", buildAndroidConfig(), "Android 配置已生成");
   }
 
   function buildAndroidConfig() {
@@ -6775,8 +6790,7 @@
   // iOS sing-box clients use the Network Extension TUN service. Keep the
   // generated profile within the 1.14+ TUN schema and avoid desktop mixed.
   function downloadIosConfig() {
-    downloadJson("config.ios.json", buildIosConfig());
-    showToast("iOS 配置已生成");
+    downloadJson("config.ios.json", buildIosConfig(), "iOS 配置已生成");
   }
 
   function buildIosConfig() {
@@ -6801,13 +6815,30 @@
     downloadJson("singbox-webconfig-state.json", state);
   }
 
-  function downloadJson(filename, value) {
-    const blob = new Blob([JSON.stringify(value, null, 2)], { type: "application/json;charset=utf-8" });
+  function downloadJson(filename, value, successMessage = "") {
+    const text = JSON.stringify(value, null, 2);
+    if (embedHost && typeof embedHost.saveFile === "function") {
+      embedHost
+        .saveFile(filename, text)
+        .then((result) => {
+          if (result && result.saved === false) return;
+          showToast(successMessage || `已保存：${filename}`);
+        })
+        .catch((error) => {
+          showToast(`导出失败：${error?.message || error}`);
+        });
+      return;
+    }
+    const blob = new Blob([text], { type: "application/json;charset=utf-8" });
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(blob);
+    link.href = url;
     link.download = filename;
+    document.body?.appendChild(link);
     link.click();
-    URL.revokeObjectURL(link.href);
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (successMessage) showToast(successMessage);
   }
 
   function createWorkspaceSnapshot(includeNodes = true) {
@@ -7878,6 +7909,9 @@
       deleteNode(id) {
         deleteById("nodes", id);
       },
+      deleteGroup(id) {
+        deleteById("groups", id);
+      },
       deleteSelectedNodes(ids) {
         state.ui.selectedNodeIds = ids;
         deleteSelectedNodes();
@@ -7920,6 +7954,10 @@
         state.meta = { ...state.meta, ...values };
         refreshPreview();
       },
+      downloadConfig,
+      downloadAndroidConfig,
+      downloadIosConfig,
+      exportState,
       ...editingApi(),
     };
   }
@@ -8063,7 +8101,9 @@
           state[kind] = state[kind].filter((item) => !wanted.has(item.id));
           if (kind === "nodes") {
             state.ui.selectedNodeIds = getSelectedNodeIds();
-            droppedReferences = pruneRemovedNodeReferences(removed.map((node) => node.tag));
+            droppedReferences = pruneRemovedOutboundReferences(removed.map((node) => node.tag));
+          } else if (kind === "groups") {
+            droppedReferences = pruneRemovedOutboundReferences(removed.map((group) => group.tag));
           }
         }
         render();
