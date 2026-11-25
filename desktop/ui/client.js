@@ -7,7 +7,7 @@
   const tauri = window.__TAURI__;
   const invoke = (command, args) => tauri.core.invoke(command, args);
 
-  const CLIENT_VERSION = "0.3.1";
+  const CLIENT_VERSION = "0.3.2";
   const WORKSHOP_STATE_KEY = "singbox-webconfig-state-v1";
   const MCP_DEFAULT_PORT = 47821;
   const LATENCY_URL = "https://www.gstatic.com/generate_204";
