@@ -676,10 +676,16 @@
   let currentRuleId = null;
   let currentRuleSetId = null;
   const JSON_TOKENS = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+  const PREVIEW_HIGHLIGHT_MAX_TOKENS = 2500;
+  const PREVIEW_DEBOUNCE_THRESHOLD = 24000;
+  const PREVIEW_DEBOUNCE_MS = 120;
+  const PERSIST_DEBOUNCE_MS = 250;
   let previewJson = "{}";
   // What the preview pane currently shows; unchanged configs skip the DOM work.
   let renderedPreviewJson = null;
   let renderedWarnings = null;
+  let previewRenderTimer = null;
+  let persistStateTimer = null;
   let lastSyncReport = null;
   let subStoreCatalog = null;
   let fieldSink = null;
@@ -840,11 +846,19 @@
     });
 
     bindPanelEvents(active.id);
+    syncPreviewCollapseState();
+    els.contentGrid.classList.toggle("wiki-view", ["wiki", "mcp", "labs"].includes(active.id));
+  }
+
+  function isPreviewHidden() {
+    return Boolean(state.ui.previewCollapsed) || ["wiki", "mcp", "labs"].includes(state.ui.currentView);
+  }
+
+  function syncPreviewCollapseState() {
     els.contentGrid.classList.toggle("preview-collapsed", state.ui.previewCollapsed);
     const collapseLabel = state.ui.previewCollapsed ? "展开预览" : "折叠预览";
     els.collapsePreviewButton.title = collapseLabel;
     els.collapsePreviewButton.setAttribute?.("aria-label", collapseLabel);
-    els.contentGrid.classList.toggle("wiki-view", ["wiki", "mcp", "labs"].includes(active.id));
   }
 
   function getPanelHtml(panelId) {
@@ -1034,8 +1048,12 @@
 
   function renderNodes() {
     const visibleNodes = getVisibleNodes();
-    const selectedCount = getSelectedNodeIds().length;
+    const selectedIds = getSelectedNodeIds();
+    const selectedSet = new Set(selectedIds);
+    const selectedCount = selectedIds.length;
     const hasSelection = selectedCount > 0;
+    const folderCounts = nodeFolderCountMap();
+    const folderNames = new Map(state.nodeFolders.map((folder) => [folder.id, folder.name]));
     const currentFolder = state.nodeFolders.find((folder) => folder.id === state.ui.nodeFolderFilter);
 
     return `
@@ -1056,7 +1074,7 @@
             <div class="subpanel">
               <h4>文件夹分类</h4>
               <div class="field-grid">
-                ${selectField("当前文件夹", "ui.nodeFolderFilter", state.ui.nodeFolderFilter, nodeFolderFilterOptions(), "nodeFolderFilter")}
+                ${selectField("当前文件夹", "ui.nodeFolderFilter", state.ui.nodeFolderFilter, nodeFolderFilterOptions(folderCounts), "nodeFolderFilter")}
                 <div class="field">
                   <label for="nodeFolderNameInput">新建文件夹</label>
                   <input id="nodeFolderNameInput" type="text" placeholder="例如 香港节点、备用线路" />
@@ -1073,7 +1091,7 @@
               <div class="data-list folder-list">
                 ${
                   state.nodeFolders.length
-                    ? state.nodeFolders.map((folder) => renderNodeFolderRow(folder)).join("")
+                    ? state.nodeFolders.map((folder) => renderNodeFolderRow(folder, folderCounts)).join("")
                     : emptyState("还没有文件夹。节点会先放在未分类。")
                 }
               </div>
@@ -1084,7 +1102,7 @@
                 <div class="data-row">
                   <div>
                     <div class="row-title">
-                      <span class="badge">${selectedCount}</span>
+                      <span class="badge" id="selectedNodeCountBadge">${selectedCount}</span>
                       <strong>已选节点</strong>
                     </div>
                     <div class="row-meta">
@@ -1112,7 +1130,7 @@
               <div class="data-list">
                 ${
                   visibleNodes.length
-                    ? visibleNodes.map((node) => renderNodeRow(node)).join("")
+                    ? visibleNodes.map((node) => renderNodeRow(node, selectedSet, folderNames)).join("")
                     : emptyState(state.nodes.length ? "当前文件夹没有节点。" : "没有节点。添加节点后 PROXY/AUTO 会自动包含它们。")
                 }
               </div>
@@ -1135,8 +1153,8 @@
     `;
   }
 
-  function renderNodeFolderRow(folder) {
-    const count = nodeFolderCount(folder.id);
+  function renderNodeFolderRow(folder, folderCounts = null) {
+    const count = folderCounts ? folderCounts.get(folder.id) || 0 : nodeFolderCount(folder.id);
     return `
       <article class="data-row compact-row" data-id="${escapeAttr(folder.id)}">
         <div>
@@ -2286,16 +2304,19 @@
     if (summary) summary.textContent = dnsRuleSetPickerSummary(selected);
   }
 
-  function renderNodeRow(node) {
+  function renderNodeRow(node, selectedSet = null, folderNames = null) {
+    const folderLabel = node.folderId
+      ? `文件夹: ${(folderNames ? folderNames.get(node.folderId) : nodeFolderName(node.folderId)) || "未分类"}`
+      : "未分类";
     const detail = [
-      node.folderId ? `文件夹: ${nodeFolderName(node.folderId)}` : "未分类",
+      folderLabel,
       node.server ? `${node.server}:${node.serverPort || ""}` : "",
       node.transportType && node.transportType !== "tcp" ? node.transportType : "",
       node.detour ? `链: ${node.detour}` : "",
       node.tlsEnabled ? "TLS" : "",
       node.source ? `来源: ${node.source}` : "",
     ].filter(Boolean);
-    const checked = getSelectedNodeIds().includes(node.id);
+    const checked = selectedSet ? selectedSet.has(node.id) : getSelectedNodeIds().includes(node.id);
 
     return `
       <article class="data-row" data-id="${escapeAttr(node.id)}">
@@ -2451,7 +2472,7 @@
     }
 
     els.copyButton.addEventListener("click", copyConfig);
-    els.formatButton.addEventListener("click", refreshPreview);
+    els.formatButton.addEventListener("click", () => refreshPreview(true));
     els.downloadButton.addEventListener("click", downloadConfig);
     els.downloadAndroidButton.addEventListener("click", downloadAndroidConfig);
     els.downloadIosButton.addEventListener("click", downloadIosConfig);
@@ -2461,8 +2482,11 @@
     els.exportStateButton.addEventListener("click", exportState);
     els.collapsePreviewButton.addEventListener("click", () => {
       state.ui.previewCollapsed = !state.ui.previewCollapsed;
-      render();
+      syncPreviewCollapseState();
+      if (!isPreviewHidden()) syncPreviewDom(true);
+      persistState();
     });
+    window.addEventListener?.("pagehide", writePersistedState);
 
     els.fileInput.addEventListener("change", handleImportFile);
     els.stateInput.addEventListener("change", handleStateFile);
@@ -2809,17 +2833,19 @@
     persistState();
   }
 
-  function refreshPreview() {
+  function refreshPreview(immediate = false) {
     const config = buildConfig();
-    const warnings = validateConfig(config);
     previewJson = JSON.stringify(config, null, 2);
+    const warnings = validateConfig(config, previewJson);
     // Rebuilding the preview is the most expensive DOM change in the app,
     // and much more so once a screen reader / UI Automation client (IME,
     // screenshot and OCR tools) has switched the browser's accessibility
-    // mode on: switching tabs must not redo it.
-    if (previewJson !== renderedPreviewJson) {
-      renderedPreviewJson = previewJson;
-      renderPreviewJson(els.configPreview, previewJson);
+    // mode on: skip hidden panels and coalesce large DOM repaints.
+    if (isPreviewHidden()) {
+      if (previewRenderTimer !== null && typeof clearTimeout === "function") clearTimeout(previewRenderTimer);
+      previewRenderTimer = null;
+    } else if (previewJson !== renderedPreviewJson) {
+      syncPreviewDom(immediate);
     }
     const warningKey = warnings.join("\n");
     if (warningKey !== renderedWarnings) {
@@ -2834,10 +2860,31 @@
     if (embedHost) embedHost.workshopConfigChanged(embedProfileId, previewJson);
   }
 
+  function syncPreviewDom(immediate = false) {
+    if (isPreviewHidden() || previewJson === renderedPreviewJson) return;
+    if (
+      !immediate &&
+      typeof globalThis.requestAnimationFrame === "function" &&
+      renderedPreviewJson &&
+      previewJson.length > PREVIEW_DEBOUNCE_THRESHOLD
+    ) {
+      if (previewRenderTimer !== null && typeof clearTimeout === "function") clearTimeout(previewRenderTimer);
+      previewRenderTimer = setTimeout(() => {
+        previewRenderTimer = null;
+        syncPreviewDom(true);
+      }, PREVIEW_DEBOUNCE_MS);
+      return;
+    }
+    if (previewRenderTimer !== null && typeof clearTimeout === "function") clearTimeout(previewRenderTimer);
+    previewRenderTimer = null;
+    renderedPreviewJson = previewJson;
+    renderPreviewJson(els.configPreview, previewJson);
+  }
 
   // Prefer the CSS Custom Highlight API: one text node with highlight
   // ranges instead of thousands of <span>s, which keeps the DOM (and the
-  // accessibility tree mirrored to UI Automation clients) small.
+  // accessibility tree mirrored to UI Automation clients) small. Cap token
+  // highlighting so large node lists stay responsive.
   function renderPreviewJson(element, json) {
     const highlights = globalThis.CSS?.highlights;
     if (!highlights || typeof Highlight !== "function") {
@@ -2847,13 +2894,18 @@
     element.textContent = json;
     const text = element.firstChild;
     const groups = { "json-key": [], "json-string": [], "json-number": [], "json-literal": [] };
-    for (const match of json.matchAll(JSON_TOKENS)) {
-      const [token, string, colon, literal] = match;
-      const length = string ? string.length : token.length;
-      const range = new Range();
-      range.setStart(text, match.index);
-      range.setEnd(text, match.index + length);
-      groups[string ? (colon ? "json-key" : "json-string") : literal ? "json-literal" : "json-number"].push(range);
+    if (text) {
+      let count = 0;
+      for (const match of json.matchAll(JSON_TOKENS)) {
+        if (count >= PREVIEW_HIGHLIGHT_MAX_TOKENS) break;
+        count += 1;
+        const [token, string, colon, literal] = match;
+        const length = string ? string.length : token.length;
+        const range = new Range();
+        range.setStart(text, match.index);
+        range.setEnd(text, match.index + length);
+        groups[string ? (colon ? "json-key" : "json-string") : literal ? "json-literal" : "json-number"].push(range);
+      }
     }
     for (const [name, ranges] of Object.entries(groups)) highlights.set(name, new Highlight(...ranges));
   }
@@ -2861,7 +2913,10 @@
   function highlightJson(json) {
     let html = "";
     let last = 0;
+    let count = 0;
     for (const match of json.matchAll(JSON_TOKENS)) {
+      if (count >= PREVIEW_HIGHLIGHT_MAX_TOKENS) break;
+      count += 1;
       const [token, string, colon, literal] = match;
       html += escapeHtml(json.slice(last, match.index));
       if (string) html += `<span class="${colon ? "json-key" : "json-string"}">${escapeHtml(string)}</span>${colon || ""}`;
@@ -2994,7 +3049,8 @@
   }
 
   function buildOutbounds() {
-    const nodeOutbounds = state.nodes.map(nodeToOutbound).filter(Boolean);
+    const resolverContext = nodeDomainResolverContext();
+    const nodeOutbounds = state.nodes.map((node) => nodeToOutbound(node, resolverContext)).filter(Boolean);
     const fixedOutbounds = [
       { type: "direct", tag: "DIRECT" },
     ];
@@ -3586,13 +3642,21 @@
   }
 
   // Node tags an outbound may end up dialing: group members recursively plus chain upstreams.
-  function nodesReachableFrom(tag, seen = new Set()) {
+  function buildOutboundLookup() {
+    return {
+      nodes: new Map(state.nodes.map((node) => [node.tag, node])),
+      groups: new Map(state.groups.filter((item) => item.enabled).map((item) => [item.tag, item])),
+    };
+  }
+
+  function nodesReachableFrom(tag, seen = new Set(), lookup = null) {
     if (!tag || seen.has(tag)) return seen;
     seen.add(tag);
-    const node = state.nodes.find((item) => item.tag === tag);
-    if (node) return node.detour ? nodesReachableFrom(node.detour, seen) : seen;
-    const group = state.groups.find((item) => item.enabled && item.tag === tag);
-    if (group) resolveGroupMembers(group).forEach((member) => nodesReachableFrom(member, seen));
+    const map = lookup || buildOutboundLookup();
+    const node = map.nodes.get(tag);
+    if (node) return node.detour ? nodesReachableFrom(node.detour, seen, map) : seen;
+    const group = map.groups.get(tag);
+    if (group) resolveGroupMembers(group).forEach((member) => nodesReachableFrom(member, seen, map));
     return seen;
   }
 
@@ -3650,7 +3714,7 @@
     return [service];
   }
 
-  function nodeToOutbound(node) {
+  function nodeToOutbound(node, resolverContext = null) {
     const base = {
       type: node.type,
       tag: node.tag,
@@ -3697,7 +3761,7 @@
     if (node.detour && node.detour !== "DIRECT" && node.detour !== node.tag) {
       base.detour = node.detour;
     } else {
-      const domainResolver = buildNodeDomainResolver(node);
+      const domainResolver = buildNodeDomainResolver(node, resolverContext);
       if (domainResolver) base.domain_resolver = domainResolver;
     }
 
@@ -3724,18 +3788,25 @@
   // 1.12+ replaced outbound domain_strategy with domain_resolver.strategy; it is
   // a dial lookup option, not the DNS rule action strategy deprecated in 1.14.
   // sing-box ignores dial fields once detour is set, so callers skip chained nodes.
-  function buildNodeDomainResolver(node) {
+  function buildNodeDomainResolver(node, resolverContext = null) {
     const strategy = normalizeNodeDomainStrategy(node.domainStrategy);
     if (!state.settings.enableDns || (!strategy && !node.domainResolver)) return null;
-    const server = nodeDomainResolverServer(node);
+    const server = nodeDomainResolverServer(node, resolverContext);
     return strategy ? { server, strategy } : server;
   }
 
-  function nodeDomainResolverServer(node) {
+  function nodeDomainResolverContext() {
     const globalResolver = dnsAvailableTagOrFallback(state.settings.defaultDomainResolver, "local-dns", state.settings);
-    // A Fake-IP answer would make the node dial a fake address.
-    const fallback = globalResolver === "fakeip" ? "local-dns" : globalResolver;
-    return node.domainResolver && nodeDomainResolverTags().includes(node.domainResolver) ? node.domainResolver : fallback;
+    return {
+      // A Fake-IP answer would make the node dial a fake address.
+      fallback: globalResolver === "fakeip" ? "local-dns" : globalResolver,
+      tags: new Set(nodeDomainResolverTags()),
+    };
+  }
+
+  function nodeDomainResolverServer(node, resolverContext = null) {
+    const context = resolverContext || nodeDomainResolverContext();
+    return node.domainResolver && context.tags.has(node.domainResolver) ? node.domainResolver : context.fallback;
   }
 
   function nodeDomainResolverTags() {
@@ -3965,17 +4036,25 @@
     return fallback;
   }
 
-  function validateConfig(config) {
+  function validateConfig(config, serializedJson = null) {
     const warnings = [];
     const embeddedCore = embedHost?.coreInfo?.();
     const coreTarget = targetForCoreVersion(embeddedCore?.version);
     if (coreTarget && coreTarget !== state.meta.version) {
       warnings.push(`客户端内核为 sing-box ${embeddedCore.version}，目标版本却是 ${state.meta.version}，建议改为 ${coreTarget}（或在客户端设置中开启「工坊目标版本跟随内核」）。`);
     }
-    const tags = config.outbounds.map((outbound) => outbound.tag).filter(Boolean);
-    const duplicates = tags.filter((tag, index) => tags.indexOf(tag) !== index);
-    const targetTags = new Set(tags);
+    const targetTags = new Set();
+    const duplicates = [];
+    for (const outbound of config.outbounds || []) {
+      const tag = outbound.tag;
+      if (!tag) continue;
+      if (targetTags.has(tag)) duplicates.push(tag);
+      else targetTags.add(tag);
+    }
     const ruleSetTags = new Set((config.route.rule_set || []).map((item) => item.tag));
+    const resolverContext = nodeDomainResolverContext();
+    const outboundLookup = buildOutboundLookup();
+    const directMemo = new Map();
 
     if (!state.nodes.length) {
       warnings.push(state.settings.failClosed ? "尚未导入节点：受保护出口无法建立，禁止回退 DIRECT，请先导入代理节点。" : "尚未导入节点，PROXY/AUTO 分组只能回落到 DIRECT。");
@@ -4055,8 +4134,8 @@
           warnings.push(`节点 ${node.tag} 设置了 IP 策略/域名解析器，但 DNS 未启用，生成时会忽略。`);
         } else if (node.detour && node.detour !== "DIRECT" && node.detour !== node.tag) {
           warnings.push(`节点 ${node.tag} 使用了链式上游 ${node.detour}，sing-box 会忽略它的 IP 策略/域名解析器。`);
-        } else if (node.domainResolver && !nodeDomainResolverTags().includes(node.domainResolver)) {
-          warnings.push(`节点 ${node.tag} 的域名解析器 ${node.domainResolver} 当前不可用，已回落到 ${nodeDomainResolverServer(node)}。`);
+        } else if (node.domainResolver && !resolverContext.tags.has(node.domainResolver)) {
+          warnings.push(`节点 ${node.tag} 的域名解析器 ${node.domainResolver} 当前不可用，已回落到 ${nodeDomainResolverServer(node, resolverContext)}。`);
         }
       }
       if (node.realityEnabled && !String(node.realityPublicKey || "").trim()) {
@@ -4100,8 +4179,8 @@
       warnings.push("启用 Fake-IP 时建议同时启用 cache_file，以便保存映射。");
     }
 
+    const dnsServerTags = config.dns ? new Set((config.dns.servers || []).map((server) => server.tag).filter(Boolean)) : null;
     if (config.dns) {
-      const dnsServerTags = new Set((config.dns.servers || []).map((server) => server.tag).filter(Boolean));
       if (config.dns.final && !dnsServerTags.has(config.dns.final)) {
         warnings.push(`DNS 默认服务器 ${config.dns.final} 不存在。`);
       }
@@ -4114,7 +4193,7 @@
         }
         if (server.detour && !targetTags.has(server.detour)) {
           warnings.push(`DNS server ${server.tag || server.type} 的 detour ${server.detour} 不存在或没有可用成员，sing-box 将无法启动。`);
-        } else if (server.detour && outboundMayUseDirect(server.detour)) {
+        } else if (server.detour && outboundMayUseDirect(server.detour, new Set(), outboundLookup, directMemo)) {
           warnings.push(`DNS server ${server.tag || server.type} 的 detour ${server.detour} 包含 DIRECT 路径，可能造成 DNS 泄露。`);
         }
       }
@@ -4138,7 +4217,7 @@
     for (const client of config.http_clients || []) {
       if (client.detour && !targetTags.has(client.detour)) {
         warnings.push(`HTTP client ${client.tag || "未命名"} 的 detour ${client.detour} 不存在或没有可用成员，sing-box 将无法启动。`);
-      } else if (client.detour && outboundMayUseDirect(client.detour)) {
+      } else if (client.detour && outboundMayUseDirect(client.detour, new Set(), outboundLookup, directMemo)) {
         warnings.push(`HTTP client ${client.tag || "未命名"} 的 detour ${client.detour} 包含 DIRECT 路径。`);
       }
     }
@@ -4147,7 +4226,7 @@
       const stunOutbound = secureProxyOutbound(state.settings.stunDetour);
       if (!targetTags.has(stunOutbound)) {
         warnings.push(`STUN 代理出站 ${stunOutbound} 不存在。`);
-      } else if (outboundMayUseDirect(stunOutbound)) {
+      } else if (outboundMayUseDirect(stunOutbound, new Set(), outboundLookup, directMemo)) {
         warnings.push(`STUN 代理出站 ${stunOutbound} 包含 DIRECT 路径，可能暴露真实公网 IP。`);
       }
     } else if (state.settings.stunMode === "allow") {
@@ -4160,7 +4239,7 @@
     if (config.ntp?.detour && !targetTags.has(config.ntp.detour)) {
       warnings.push(`NTP detour ${config.ntp.detour} 不存在或没有可用成员，sing-box 将无法启动。`);
     }
-    if (config.ntp?.domain_resolver && config.dns && !(config.dns.servers || []).some((server) => server.tag === config.ntp.domain_resolver)) {
+    if (config.ntp?.domain_resolver && dnsServerTags && !dnsServerTags.has(config.ntp.domain_resolver)) {
       warnings.push(`NTP domain_resolver ${config.ntp.domain_resolver} 不存在。`);
     }
 
@@ -4185,9 +4264,9 @@
     // dial through that same node; nodes outside ggdns's detour resolve fine.
     const ggdnsDetour = String(state.settings.dnsRemoteDetour || "").trim();
     if (state.settings.enableDns && ggdnsDetour && ggdnsDetour !== "DIRECT") {
-      const ggdnsPath = nodesReachableFrom(ggdnsDetour);
+      const ggdnsPath = nodesReachableFrom(ggdnsDetour, new Set(), outboundLookup);
       const loopNodes = state.nodes.filter((node) => ggdnsPath.has(node.tag) && serverNeedsDomainResolver(node.server) &&
-        nodeDomainResolverServer(node) === "ggdns" && !(node.detour && node.detour !== "DIRECT" && node.detour !== node.tag));
+        nodeDomainResolverServer(node, resolverContext) === "ggdns" && !(node.detour && node.detour !== "DIRECT" && node.detour !== node.tag));
       if (loopNodes.length) {
         warnings.push(`ggdns 经 ${ggdnsDetour} 连接，而其中的节点 ${loopNodes.slice(0, 3).map((node) => node.tag).join("、")}${loopNodes.length > 3 ? ` 等 ${loopNodes.length} 个` : ""} 的服务器是域名、又要靠 ggdns 解析，会形成启动循环；可把这些节点的 server 改为 IP，或让 ${ggdnsDetour} 只包含 IP 形式的节点。`);
       }
@@ -4199,23 +4278,31 @@
       warnings.push(`最终出站 ${state.settings.finalOutbound} 不存在。`);
     }
 
-    try {
-      JSON.parse(JSON.stringify(config));
-    } catch (error) {
-      warnings.push(`配置无法序列化: ${error.message}`);
+    if (serializedJson === null) {
+      try {
+        JSON.stringify(config);
+      } catch (error) {
+        warnings.push(`配置无法序列化: ${error.message}`);
+      }
     }
 
     return unique(warnings);
   }
 
-  function outboundMayUseDirect(tag, seen = new Set()) {
-    if (!tag || tag === "DIRECT") return tag === "DIRECT";
+  function outboundMayUseDirect(tag, seen = new Set(), lookup = null, memo = null) {
+    if (!tag) return false;
+    if (tag === "DIRECT") return true;
+    if (memo?.has(tag)) return memo.get(tag);
     if (seen.has(tag)) return false;
-    seen.add(tag);
-    if (state.nodes.some((node) => node.tag === tag)) return false;
-    const group = state.groups.find((item) => item.enabled && item.tag === tag);
+    const map = lookup || buildOutboundLookup();
+    if (map.nodes.has(tag)) return false;
+    const group = map.groups.get(tag);
     if (!group) return false;
-    return resolveGroupMembers(group).some((member) => outboundMayUseDirect(member, new Set(seen)));
+    seen.add(tag);
+    const usesDirect = resolveGroupMembers(group).some((member) => outboundMayUseDirect(member, seen, map, memo));
+    seen.delete(tag);
+    if (memo && (usesDirect || seen.size === 0)) memo.set(tag, usesDirect);
+    return usesDirect;
   }
 
   function validateDetourChains() {
@@ -6605,15 +6692,34 @@
     state.ui.selectedNodeIds = getSelectedNodeIds();
   }
 
+  function updateNodeSelectionUi(syncCheckboxes = false) {
+    const selectedIds = getSelectedNodeIds();
+    const selectedSet = new Set(selectedIds);
+    const badge = document.getElementById("selectedNodeCountBadge");
+    if (badge) badge.textContent = String(selectedIds.length);
+    const hasSelection = selectedIds.length > 0;
+    for (const action of ["clear-node-selection", "move-selected-nodes", "delete-selected-nodes"]) {
+      const button = document.querySelector(`[data-action="${action}"]`);
+      if (button) button.disabled = !hasSelection;
+    }
+    if (syncCheckboxes) {
+      for (const checkbox of document.querySelectorAll("[data-node-select]")) {
+        checkbox.checked = selectedSet.has(checkbox.dataset.nodeSelect);
+      }
+    }
+  }
+
   function selectVisibleNodes() {
     const visibleIds = getVisibleNodes().map((node) => node.id);
     state.ui.selectedNodeIds = unique([...getSelectedNodeIds(), ...visibleIds]);
-    render();
+    updateNodeSelectionUi(true);
+    persistState();
   }
 
   function clearNodeSelection() {
     state.ui.selectedNodeIds = [];
-    render();
+    updateNodeSelectionUi(true);
+    persistState();
   }
 
   function moveSelectedNodes() {
@@ -6663,7 +6769,8 @@
       ids.delete(id);
     }
     state.ui.selectedNodeIds = Array.from(ids);
-    render();
+    updateNodeSelectionUi(false);
+    persistState();
   }
 
   // Group members, group defaults and chain upstreams store node or group tags,
@@ -7592,12 +7699,23 @@
     }
   }
 
-  function persistState() {
+  function writePersistedState() {
+    if (persistStateTimer !== null && typeof clearTimeout === "function") clearTimeout(persistStateTimer);
+    persistStateTimer = null;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (error) {
       // Local storage can be unavailable in private windows.
     }
+  }
+
+  function persistState(immediate = false) {
+    if (immediate || typeof globalThis.requestAnimationFrame !== "function") {
+      writePersistedState();
+      return;
+    }
+    if (persistStateTimer !== null && typeof clearTimeout === "function") clearTimeout(persistStateTimer);
+    persistStateTimer = setTimeout(writePersistedState, PERSIST_DEBOUNCE_MS);
   }
 
   function setPath(target, path, value) {
@@ -7641,11 +7759,21 @@
     return unique(Array.isArray(state.ui.selectedNodeIds) ? state.ui.selectedNodeIds : []).filter((id) => nodeIds.has(id));
   }
 
-  function nodeFolderFilterOptions() {
+  function nodeFolderCountMap() {
+    const counts = new Map([["", 0]]);
+    for (const node of state.nodes) {
+      const key = node.folderId || "";
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    return counts;
+  }
+
+  function nodeFolderFilterOptions(counts = null) {
+    const map = counts || nodeFolderCountMap();
     return [
       [ALL_NODES_FOLDER, `全部节点 (${state.nodes.length})`],
-      [UNCATEGORIZED_FOLDER, `未分类 (${nodeFolderCount("")})`],
-      ...state.nodeFolders.map((folder) => [folder.id, `${folder.name} (${nodeFolderCount(folder.id)})`]),
+      [UNCATEGORIZED_FOLDER, `未分类 (${map.get("") || 0})`],
+      ...state.nodeFolders.map((folder) => [folder.id, `${folder.name} (${map.get(folder.id) || 0})`]),
     ];
   }
 

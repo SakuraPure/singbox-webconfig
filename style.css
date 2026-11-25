@@ -903,6 +903,11 @@ h1 {
   min-width: 0;
 }
 
+.data-list > .data-row:not([data-sortable-rule]) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
+
 .data-row.dragging {
   opacity: 0.55;
 }

@@ -1694,4 +1694,43 @@ for (const [version, target] of [["1.15.0-alpha.13", "1.15.x"], ["1.16.0-beta.1"
   }
 }
 
+// Large config highlight cap and collapsed preview skipping.
+{
+  const workshop = await createHeadlessWorkshop();
+  const links = [];
+  for (let i = 0; i < 150; i += 1) {
+    links.push(`vless://11111111-1111-1111-1111-111111111111@p${i}.example.com:443?encryption=none&security=tls#Perf-${i}`);
+  }
+  workshop.api.importText(links.join("\n"));
+  workshop.api.render();
+  const fullJson = workshop.api.getPreviewJson();
+  const highlighted = workshop.api.highlightJson(fullJson);
+  const spanCount = (highlighted.match(/<span class="/g) || []).length;
+  const plainText = highlighted
+    .replace(/<[^>]+>/g, "")
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+  if (spanCount !== 2500 || plainText !== fullJson) {
+    throw new Error(`Expected highlightJson to cap spans at 2500 while preserving full JSON (spans=${spanCount})`);
+  }
+
+  const previewBeforeCollapse = workshop.elements.get("configPreview").innerHTML;
+  workshop.api.applyValues({ "ui.previewCollapsed": true, "meta.name": "collapsed-test" });
+  workshop.api.importText("ss://YWVzLTI1Ni1nY206cGFzcw@9.9.9.9:8388#Collapsed-Node");
+  workshop.api.render();
+  if (
+    !workshop.api.getPreviewJson().includes("Collapsed-Node") ||
+    workshop.elements.get("configPreview").innerHTML !== previewBeforeCollapse
+  ) {
+    throw new Error("Expected collapsed preview to update previewJson while skipping preview DOM rendering");
+  }
+  workshop.api.applyValues({ "ui.previewCollapsed": false });
+  if (!workshop.elements.get("configPreview").innerHTML.includes("Collapsed-Node")) {
+    throw new Error("Expected expanding preview to render the latest config JSON");
+  }
+}
+
 console.log("smoke test passed");
