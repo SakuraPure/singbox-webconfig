@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "sarrange"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "dirs",
  "getrandom 0.2.17",
