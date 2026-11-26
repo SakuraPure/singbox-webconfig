@@ -4248,6 +4248,51 @@
     return validNodeDomainStrategies.has(strategy) ? strategy : "";
   }
 
+  function stripSha256Prefix(value) {
+    return String(value || "").trim().replace(/^sha-?256[/:]/i, "").trim();
+  }
+
+  function bytesToBase64(bytes) {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let out = "";
+    for (let i = 0; i < bytes.length; i += 3) {
+      const b0 = bytes[i];
+      const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+      const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+      out += alphabet[b0 >> 2];
+      out += alphabet[((b0 & 3) << 4) | (b1 >> 4)];
+      out += i + 1 < bytes.length ? alphabet[((b1 & 15) << 2) | (b2 >> 6)] : "=";
+      out += i + 2 < bytes.length ? alphabet[b2 & 63] : "=";
+    }
+    return out;
+  }
+
+  function hexSha256ToBase64(value) {
+    const cleaned = stripSha256Prefix(value).replace(/[:\-\s]/g, "");
+    if (!/^[0-9a-fA-F]{64}$/.test(cleaned)) return "";
+    const bytes = new Uint8Array(32);
+    for (let i = 0; i < 32; i += 1) {
+      bytes[i] = parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
+    }
+    return bytesToBase64(bytes);
+  }
+
+  function normalizeBase64Sha256(value) {
+    const text = stripSha256Prefix(value).replace(/ /g, "+");
+    if (!/^[A-Za-z0-9+/_-]{43}=?$/.test(text)) return "";
+    try {
+      let std = text.replace(/-/g, "+").replace(/_/g, "/");
+      while (std.length % 4) std += "=";
+      return atob(std).length === 32 ? std : "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function normalizeWholeCertSha256(value) {
+    return hexSha256ToBase64(value) || normalizeBase64Sha256(value);
+  }
+
   function buildTls(node, extraTls = null) {
     const caps = nodeProtocolMeta(node.type);
     if (caps.tls === "none") return null;
@@ -4268,8 +4313,12 @@
 
     if (node.tlsMinVersion) tls.min_version = node.tlsMinVersion;
     if (node.tlsMaxVersion) tls.max_version = node.tlsMaxVersion;
-    const certPins = splitList(node.tlsCertSha256);
-    if (certPins.length) tls.certificate_public_key_sha256 = certPins;
+    const pubKeyPins = splitList(node.tlsCertSha256).map(normalizeBase64Sha256).filter(Boolean);
+    if (pubKeyPins.length) tls.certificate_public_key_sha256 = pubKeyPins;
+    if (targetsSingBox115()) {
+      const fullCertPins = splitList(node.tlsCertFullSha256).map(normalizeWholeCertSha256).filter(Boolean);
+      if (fullCertPins.length) tls.certificate_sha256 = fullCertPins;
+    }
     const certPem = String(node.tlsCertificate || "").trim();
     if (certPem) tls.certificate = [certPem];
 
@@ -4672,6 +4721,27 @@
       if (node.tlsMinVersion && node.tlsMaxVersion && Number(node.tlsMinVersion) > Number(node.tlsMaxVersion)) {
         warnings.push(`节点 ${node.tag} 的 TLS 最低版本（${node.tlsMinVersion}）高于最高版本（${node.tlsMaxVersion}）。`);
       }
+      for (const pin of splitList(node.tlsCertSha256)) {
+        if (!normalizeBase64Sha256(pin)) {
+          const looksHex = Boolean(hexSha256ToBase64(pin));
+          warnings.push(
+            looksHex
+              ? `节点 ${node.tag} 的 certificate_public_key_sha256 "${pin}" 是 64 位 Hex（通常为整张证书的 pinSHA256 指纹），但 sing-box 要求公钥（SPKI）的 32 字节 Base64 SHA-256，生成时已忽略；请改填公钥 SPKI Base64，或将其移至「整张证书 SHA-256（1.15+）」。`
+              : `节点 ${node.tag} 的 certificate_public_key_sha256 "${pin}" 不是合法的 32 字节 Base64 SHA-256，生成时已忽略。`
+          );
+        }
+      }
+      const fullCertTokens = splitList(node.tlsCertFullSha256);
+      if (fullCertTokens.length) {
+        for (const pin of fullCertTokens) {
+          if (!normalizeWholeCertSha256(pin)) {
+            warnings.push(`节点 ${node.tag} 的整张证书指纹 "${pin}" 不是合法的 64 位 Hex 或 32 字节 Base64 SHA-256，生成时已忽略。`);
+          }
+        }
+        if (!targetsSingBox115()) {
+          warnings.push(`节点 ${node.tag} 包含整张证书指纹（pinSHA256 / certificate_sha256），sing-box 1.14 不支持整证指纹（仅 1.15+ 支持 tls.certificate_sha256），也不能直接填入 certificate_public_key_sha256（需公钥 SPKI 的 Base64 SHA-256），生成时已省略；可切换目标版本至 1.15.x，或在节点编辑中改填公钥 SPKI SHA-256 / 自签证书 PEM（或按需开启 TLS insecure）。`);
+        }
+      }
       const connectTimeout = normalizeHopInterval(node.connectTimeout);
       if (connectTimeout && !isValidGoDuration(connectTimeout)) {
         warnings.push(`节点 ${node.tag} 的连接超时 "${node.connectTimeout}" 需要包含时间单位（如 5s）。`);
@@ -4697,6 +4767,9 @@
       }
       if (String(node.extraJson || "").trim() && !parseNodeExtraJson(node.extraJson)) {
         warnings.push(`节点 ${node.tag} 的「高级透传 JSON」不是合法 JSON 对象，生成时已忽略。`);
+      }
+      if (node.importNote) {
+        warnings.push(`节点 ${node.tag}：${node.importNote}`);
       }
       if (node.type === "hysteria2") {
         for (const token of parseHysteria2ServerPortsList(node.serverPorts)) {
@@ -5024,6 +5097,7 @@
       setNodeFormFieldVisible("nodeTlsMinVersion", tlsOn);
       setNodeFormFieldVisible("nodeTlsMaxVersion", tlsOn);
       setNodeFormFieldVisible("nodeTlsCertSha256", tlsOn && !realityOn);
+      setNodeFormFieldVisible("nodeTlsCertFullSha256", tlsOn && !realityOn);
       setNodeFormFieldVisible("nodeTlsCertificate", tlsOn && !realityOn);
       setNodeFormFieldVisible("nodeTlsFragment", tlsOn);
       setNodeFormFieldVisible("nodeTlsRecordFragment", tlsOn);
@@ -5126,8 +5200,8 @@
 
     const hasTlsAdvanced = Boolean(
       node.disableSni || node.tlsMinVersion || node.tlsMaxVersion || node.tlsCertSha256 ||
-      node.tlsCertificate || node.tlsFragment || node.tlsRecordFragment || node.echEnabled ||
-      node.echConfig || node.echQueryServerName
+      node.tlsCertFullSha256 || node.tlsCertificate || node.tlsFragment || node.tlsRecordFragment ||
+      node.echEnabled || node.echConfig || node.echQueryServerName
     );
     const tlsVersionOptions = [
       ["", "默认"],
@@ -5159,7 +5233,8 @@
           ${checkboxField("禁用 SNI (disable_sni)", "dialog.disableSni", Boolean(node.disableSni), "nodeDisableSni", "不在 ClientHello 发送 SNI；SNI 栏仍可用于校验证书主机名")}
           ${checkboxField("TLS fragment", "dialog.tlsFragment", Boolean(node.tlsFragment), "nodeTlsFragment")}
           ${checkboxField("TLS record_fragment", "dialog.tlsRecordFragment", Boolean(node.tlsRecordFragment), "nodeTlsRecordFragment")}
-          ${textField("证书公钥 SHA256 (certificate_public_key_sha256)", "dialog.tlsCertSha256", node.tlsCertSha256 || "", "多个逗号分隔，比 insecure 更安全", "nodeTlsCertSha256")}
+          ${textField("证书公钥 SPKI SHA-256 (Base64)", "dialog.tlsCertSha256", node.tlsCertSha256 || "", "例如 0bHCu60fa7aTSpNQRQ9k3GJfCauwEL8C50K5MvjyNR4=", "nodeTlsCertSha256", "对应 certificate_public_key_sha256（1.13+）：必须填公钥 SPKI 的 Base64 SHA-256，不能填整证 Hex 指纹")}
+          ${textField("整张证书 SHA-256 (1.15+ / pinSHA256)", "dialog.tlsCertFullSha256", node.tlsCertFullSha256 || "", "支持 64 位 Hex 或 Base64，如 hy2 链接中的 pinSHA256", "nodeTlsCertFullSha256", "对应 certificate_sha256（仅 1.15.x 输出，自动将 Hex 转为 Base64）；1.14 目标下会省略并提示")}
           ${textareaField("自定义证书 PEM (certificate)", "dialog.tlsCertificate", node.tlsCertificate || "", "-----BEGIN CERTIFICATE----- ...", "nodeTlsCertificate")}
           ${checkboxField("启用 ECH", "dialog.echEnabled", Boolean(node.echEnabled), "nodeEch")}
           ${textField("ECH query_server_name", "dialog.echQueryServerName", node.echQueryServerName || "", "可选，覆盖查询 ECH 的域名", "nodeEchQueryServerName")}
@@ -5643,6 +5718,7 @@
       tlsMinVersion: caps.tls !== "none" ? valueOf("nodeTlsMinVersion") : baseNode.tlsMinVersion || "",
       tlsMaxVersion: caps.tls !== "none" ? valueOf("nodeTlsMaxVersion") : baseNode.tlsMaxVersion || "",
       tlsCertSha256: caps.tls !== "none" ? valueOf("nodeTlsCertSha256") : baseNode.tlsCertSha256 || "",
+      tlsCertFullSha256: caps.tls !== "none" ? valueOf("nodeTlsCertFullSha256") : baseNode.tlsCertFullSha256 || "",
       tlsCertificate: caps.tls !== "none" ? valueOf("nodeTlsCertificate") : baseNode.tlsCertificate || "",
       utlsFingerprint: caps.utls ? normalizeUtlsFingerprint(valueOf("nodeUtls")) : baseNode.utlsFingerprint || "",
       alpn: caps.tls !== "none" ? valueOf("nodeAlpn") : baseNode.alpn || "",
@@ -5664,6 +5740,7 @@
       multiplexBrutalUpMbps: caps.multiplex ? Math.max(0, Number(valueOf("nodeMuxBrutalUp")) || 0) : baseNode.multiplexBrutalUpMbps || 0,
       multiplexBrutalDownMbps: caps.multiplex ? Math.max(0, Number(valueOf("nodeMuxBrutalDown")) || 0) : baseNode.multiplexBrutalDownMbps || 0,
       extraJson: valueOf("nodeExtraJson"),
+      importNote: "",
       folderId: valueOf("nodeFolder"),
       source: baseNode.source || "manual",
     };
@@ -5761,6 +5838,7 @@
       tlsMinVersion: "",
       tlsMaxVersion: "",
       tlsCertSha256: "",
+      tlsCertFullSha256: "",
       tlsCertificate: "",
       utlsFingerprint: caps.utls && !overrides.source ? "chrome" : "",
       alpn: "",
@@ -5782,6 +5860,7 @@
       multiplexBrutalUpMbps: 0,
       multiplexBrutalDownMbps: 0,
       extraJson: "",
+      importNote: "",
       source: "manual",
       folderId: defaultNodeFolderId(),
       ...overrides,
@@ -6692,6 +6771,7 @@
       serverName: valueToText(pick(proxy, ["servername", "sni", "server-name"])) || valueToText(pick(realityOpts, ["server-name", "serverName"])),
       disableSni: toBoolean(pick(proxy, ["disable-sni", "disableSni"])),
       tlsInsecure: toBoolean(pick(proxy, ["skip-cert-verify", "skipCertVerify", "allow-insecure"])),
+      tlsCertFullSha256: hexSha256ToBase64(valueToText(pick(proxy, ["fingerprint"]))) ? valueToText(pick(proxy, ["fingerprint"])) : "",
       utlsFingerprint: (caps.utls || preserveStlsFp) ? utlsRaw : "",
       alpn: arrayToText(pick(proxy, ["alpn"])),
       echEnabled: toBoolean(pick(echOpts, ["enable", "enabled"])),
@@ -6901,9 +6981,9 @@
     if (/^shadowtls:\/\//i.test(value)) return parseShadowTlsUrl(value, source);
     if (/^naive\+(https|quic):\/\//i.test(value)) return parseNaiveUrl(value, source);
     if (/^ssh:\/\//i.test(value)) return parseSshUrl(value, source);
-    if (/^socks4a:\/\//i.test(value)) return parseStandardUrl(value.replace(/^socks4a:\/\//i, "socks://"), "socks", source, { socksVersion: "4a" });
-    if (/^socks4:\/\//i.test(value)) return parseStandardUrl(value.replace(/^socks4:\/\//i, "socks://"), "socks", source, { socksVersion: "4" });
-    if (/^(socks|socks5):\/\//i.test(value)) return parseStandardUrl(value.replace(/^socks5:\/\//i, "socks://"), "socks", source, { socksVersion: "5" });
+    if (/^socks4a:\/\//i.test(value)) return parseSocksUrl(value, source, "4a");
+    if (/^socks4:\/\//i.test(value)) return parseSocksUrl(value, source, "4");
+    if (/^(socks|socks5):\/\//i.test(value)) return parseSocksUrl(value, source, "5");
     if (/^https:\/\//i.test(value)) return parseStandardUrl(value, "http", source, { forceTls: true });
     if (/^http:\/\//i.test(value)) return parseStandardUrl(value, "http", source);
     return null;
@@ -6917,7 +6997,18 @@
     const opts = semiIdx >= 0 ? text.slice(semiIdx + 1).trim() : "";
     const map = {};
     if (opts) {
-      for (const token of opts.split(";")) {
+      // Some clients (e.g. Shadowrocket/Surge) pass shadow-tls plugin opts as Base64 JSON.
+      const maybeJson = tryParseJson(opts) || tryParseJson(safeAtob(opts));
+      if (maybeJson && typeof maybeJson === "object" && !Array.isArray(maybeJson)) {
+        for (const [k, v] of Object.entries(maybeJson)) {
+          if (v !== undefined && v !== null) map[k] = String(v);
+        }
+        return { name, opts, map };
+      }
+      // Split on unescaped semicolons per SIP003.
+      const tokens = opts.split(/(?<!\\);/);
+      for (const rawToken of tokens) {
+        const token = rawToken.replace(/\\;/g, ";").replace(/\\\\/g, "\\");
         const eqIdx = token.indexOf("=");
         if (eqIdx > 0) map[token.slice(0, eqIdx).trim()] = token.slice(eqIdx + 1).trim();
         else if (token.trim()) map[token.trim()] = "true";
@@ -6939,13 +7030,21 @@
       const params = new URLSearchParams(queryStr);
       let userInfo = "";
       let hostPort = "";
+      let fromBase64 = false;
 
       if (body.includes("@")) {
         const atIndex = body.lastIndexOf("@");
         userInfo = body.slice(0, atIndex);
         hostPort = body.slice(atIndex + 1).replace(/\/$/, "");
-        if (!userInfo.includes(":")) {
-          userInfo = safeAtob(userInfo) || userInfo;
+        if (userInfo.includes(":") || /%3a/i.test(userInfo)) {
+          userInfo = safeDecodeURIComponent(userInfo);
+          fromBase64 = false;
+        } else {
+          const decodedUser = safeAtob(userInfo);
+          if (decodedUser && decodedUser.includes(":")) {
+            userInfo = decodedUser;
+            fromBase64 = true;
+          }
         }
       } else {
         const decoded = safeAtob(body.replace(/\/$/, ""));
@@ -6953,9 +7052,10 @@
         const atIndex = decoded.lastIndexOf("@");
         userInfo = decoded.slice(0, atIndex);
         hostPort = decoded.slice(atIndex + 1);
+        fromBase64 = true;
       }
 
-      const [method, password] = userInfo.split(/:(.*)/).filter((item) => item !== undefined);
+      const [rawMethod, rawPassword] = userInfo.split(/:(.*)/).filter((item) => item !== undefined);
       const { host, port } = parseHostPort(hostPort);
       const rawPlugin = params.get("plugin") || "";
       const parsedPlugin = parseSip003PluginParam(rawPlugin);
@@ -6966,8 +7066,8 @@
         type: "shadowsocks",
         server: host,
         serverPort: port,
-        method: safeDecodeURIComponent(method || "aes-128-gcm"),
-        password: safeDecodeURIComponent(password || ""),
+        method: fromBase64 ? (rawMethod || "aes-128-gcm") : safeDecodeURIComponent(rawMethod || "aes-128-gcm"),
+        password: fromBase64 ? (rawPassword || "") : safeDecodeURIComponent(rawPassword || ""),
         udpOverTcp: uot,
         tlsEnabled: false,
         utlsFingerprint: "",
@@ -7007,13 +7107,82 @@
     }
   }
 
+  function parseVmessUriFallback(link, source) {
+    try {
+      const rest = link.replace(/^vmess:\/\//i, "");
+      const hashIdx = rest.indexOf("#");
+      const beforeHash = hashIdx >= 0 ? rest.slice(0, hashIdx) : rest;
+      const hash = hashIdx >= 0 ? rest.slice(hashIdx + 1) : "";
+      const qIdx = beforeHash.indexOf("?");
+      let body = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash;
+      const query = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : "";
+      if (!body.includes("@")) {
+        const decoded = safeAtob(body.replace(/\/$/, ""));
+        if (decoded && decoded.includes("@")) body = decoded;
+      }
+      if (!body.includes("@")) return null;
+      const atIdx = body.lastIndexOf("@");
+      const userPart = body.slice(0, atIdx);
+      const hostPort = body.slice(atIdx + 1).replace(/\/$/, "");
+      const params = new URLSearchParams(query);
+      const { host, port } = parseHostPort(hostPort);
+      let security = "auto";
+      let uuid = userPart;
+      if (userPart.includes(":")) {
+        const [sec, id] = userPart.split(/:(.*)/).filter((item) => item !== undefined);
+        security = safeDecodeURIComponent(sec || "auto");
+        uuid = safeDecodeURIComponent(id || "");
+      } else {
+        uuid = safeDecodeURIComponent(userPart);
+      }
+      const obfs = (params.get("obfs") || params.get("type") || params.get("net") || "tcp").trim().toLowerCase();
+      const transportType = normalizeTransportType(obfs === "none" ? "tcp" : obfs);
+      const rawPath = params.get("path") || "";
+      const wsEd = transportType === "ws" ? extractWsEarlyData(rawPath) : { path: rawPath, maxEarlyData: 0, earlyDataHeaderName: "" };
+      const hostParam = params.get("obfsParam") || params.get("host") || "";
+      const firstHost = splitList(hostParam)[0] || "";
+      return createNode({
+        tag: safeDecodeURIComponent(params.get("remarks") || hash || "VMess") || "VMess",
+        type: "vmess",
+        server: stripIpv6Brackets(host),
+        serverPort: port,
+        uuid,
+        security: params.get("cipher") || security || "auto",
+        alterId: Number(params.get("alterId") || params.get("aid")) || 0,
+        transportType,
+        path: transportType === "grpc" ? "" : wsEd.path,
+        host: hostParam,
+        serviceName: transportType === "grpc" ? (params.get("serviceName") || rawPath || "") : "",
+        maxEarlyData: wsEd.maxEarlyData,
+        earlyDataHeaderName: wsEd.earlyDataHeaderName,
+        tlsEnabled: toBoolean(params.get("tls")) || (params.get("security") || "").toLowerCase() === "tls",
+        serverName: params.get("peer") || params.get("sni") || firstHost || "",
+        tlsInsecure: toBoolean(params.get("allowInsecure") || params.get("insecure")),
+        utlsFingerprint: normalizeUtlsFingerprint(params.get("fp") || params.get("fingerprint")),
+        alpn: params.get("alpn") || "",
+        source,
+      });
+    } catch (error) {
+      return null;
+    }
+  }
+
   function parseVmessUrl(link, source) {
     try {
-      const encoded = link.replace(/^vmess:\/\//i, "");
-      const data = JSON.parse(safeAtob(encoded));
-      const transportType = normalizeTransportType(data.net || data.type || "tcp");
+      const encoded = link.replace(/^vmess:\/\//i, "").split("#")[0].split("?")[0];
+      const data = tryParseJson(safeAtob(encoded));
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        return parseVmessUriFallback(link, source);
+      }
+      const rawNet = String(data.net || "tcp").trim().toLowerCase();
+      const headerType = String(data.type || "").trim().toLowerCase();
+      const unsupportedNet = ["xhttp", "splithttp", "kcp", "mkcp"].includes(rawNet) ? rawNet : "";
+      const transportType = rawNet === "tcp" && headerType === "http"
+        ? "http"
+        : normalizeTransportType(rawNet);
       const rawPath = data.path || "";
       const wsEd = transportType === "ws" ? extractWsEarlyData(rawPath) : { path: rawPath, maxEarlyData: 0, earlyDataHeaderName: "" };
+      const firstHost = splitList(data.host)[0] || "";
       const node = createNode({
         tag: data.ps || data.remark || "VMess",
         type: "vmess",
@@ -7032,13 +7201,80 @@
         maxEarlyData: Number(data.maxEarlyData || data.max_early_data) || wsEd.maxEarlyData || 0,
         earlyDataHeaderName: data.earlyDataHeaderName || data.early_data_header_name || wsEd.earlyDataHeaderName || "",
         tlsEnabled: Boolean(data.tls && String(data.tls).toLowerCase() !== "none" && data.tls !== false),
-        serverName: data.sni || data.serverName || data.host || "",
+        serverName: data.sni || data.serverName || firstHost || "",
         tlsInsecure: toBoolean(data.allowInsecure ?? data.insecure ?? data.skipCertVerify),
         utlsFingerprint: normalizeUtlsFingerprint(data.fp || data.fingerprint || ""),
         alpn: valueToText(data.alpn),
+        importNote: unsupportedNet ? `原链接传输协议 "${unsupportedNet}" 不被 sing-box 原生支持，已回落为 tcp，可能无法连接。` : "",
         source,
       });
       return node;
+    } catch (error) {
+      return parseVmessUriFallback(link, source);
+    }
+  }
+
+  function parseSocksUrl(link, source, socksVersion = "5") {
+    try {
+      const stripped = link.replace(/^(socks4a|socks4|socks5|socks):\/\//i, "");
+      const hashIdx = stripped.indexOf("#");
+      const beforeHash = hashIdx >= 0 ? stripped.slice(0, hashIdx) : stripped;
+      const hash = hashIdx >= 0 ? stripped.slice(hashIdx + 1) : "";
+      const qIdx = beforeHash.indexOf("?");
+      const body = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash;
+      const query = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : "";
+      const params = new URLSearchParams(query);
+
+      if (!body.includes("@")) {
+        const decoded = safeAtob(body.replace(/\/$/, ""));
+        if (decoded && decoded.includes("@")) {
+          const atIdx = decoded.lastIndexOf("@");
+          const cred = decoded.slice(0, atIdx);
+          const hostPort = decoded.slice(atIdx + 1);
+          const [user = "", pass = ""] = cred.split(/:(.*)/).filter((item) => item !== undefined);
+          const { host, port } = parseHostPort(hostPort);
+          return createNode({
+            tag: safeDecodeURIComponent(hash || "SOCKS") || "SOCKS",
+            type: "socks",
+            server: host,
+            serverPort: port || 1080,
+            socksVersion: params.get("version") || socksVersion,
+            username: user,
+            password: socksVersion === "5" ? pass : "",
+            udpOverTcp: socksVersion === "5" ? toBoolean(params.get("uot") || params.get("udp_over_tcp")) : false,
+            tlsEnabled: false,
+            utlsFingerprint: "",
+            source,
+          });
+        }
+      } else {
+        const atIdx = body.lastIndexOf("@");
+        const rawUser = body.slice(0, atIdx);
+        const hostPort = body.slice(atIdx + 1).replace(/\/$/, "");
+        if (rawUser && !rawUser.includes(":") && !/%3a/i.test(rawUser)) {
+          const decodedCred = safeAtob(rawUser);
+          if (decodedCred && decodedCred.includes(":")) {
+            const [user = "", pass = ""] = decodedCred.split(/:(.*)/).filter((item) => item !== undefined);
+            const { host, port } = parseHostPort(hostPort);
+            return createNode({
+              tag: safeDecodeURIComponent(hash || "SOCKS") || "SOCKS",
+              type: "socks",
+              server: host,
+              serverPort: port || 1080,
+              socksVersion: params.get("version") || socksVersion,
+              username: user,
+              password: socksVersion === "5" ? pass : "",
+              udpOverTcp: socksVersion === "5" ? toBoolean(params.get("uot") || params.get("udp_over_tcp")) : false,
+              tlsEnabled: false,
+              utlsFingerprint: "",
+              source,
+            });
+          }
+        }
+      }
+
+      const normalizedUrl = link.replace(/^(socks4a|socks4|socks5):\/\//i, "socks://");
+      return parseStandardUrl(normalizedUrl, "socks", source, { socksVersion });
     } catch (error) {
       return null;
     }
@@ -7115,12 +7351,17 @@
       const hopInterval = isHy2
         ? normalizeHopInterval(params.get("hop_interval") || params.get("hop-interval") || params.get("hopInterval") || "")
         : "";
-      const password = isHy2 && url.username && url.password
-        ? safeDecodeURIComponent(`${url.username}:${url.password}`)
-        : ["trojan", "hysteria2", "anytls"].includes(type)
-          ? safeDecodeURIComponent(url.username || url.password || "")
-          : safeDecodeURIComponent(url.password || "");
-      const transportType = normalizeTransportType(params.get("type") || params.get("transport") || "tcp");
+      const password = ["trojan", "hysteria2", "anytls"].includes(type)
+        ? (url.username && url.password
+          ? `${safeDecodeURIComponent(url.username)}:${safeDecodeURIComponent(url.password)}`
+          : safeDecodeURIComponent(url.username || url.password || ""))
+        : safeDecodeURIComponent(url.password || "");
+      const rawTransport = (params.get("type") || params.get("transport") || "tcp").trim().toLowerCase();
+      const headerType = (params.get("headerType") || params.get("header_type") || "").trim().toLowerCase();
+      const unsupportedTransport = ["xhttp", "splithttp", "kcp", "mkcp"].includes(rawTransport) ? rawTransport : "";
+      const transportType = rawTransport === "tcp" && headerType === "http"
+        ? "http"
+        : normalizeTransportType(rawTransport);
       const rawPath = params.get("path") || "";
       const wsEd = transportType === "ws" ? extractWsEarlyData(rawPath) : { path: rawPath, maxEarlyData: 0, earlyDataHeaderName: "" };
       const maxEarlyData = Number(params.get("ed") || params.get("max_early_data") || params.get("maxEarlyData")) || wsEd.maxEarlyData || 0;
@@ -7130,6 +7371,14 @@
         ? (hasPeParam ? (params.get("packetEncoding") ?? params.get("packet_encoding") ?? "") : "xudp")
         : (params.get("packetEncoding") || params.get("packet_encoding") || "");
       const pinSha256 = isHy2 ? (params.get("pinSHA256") || params.get("pin_sha256") || "") : "";
+      const vlessEnc = type === "vless" ? String(params.get("encryption") || "").trim() : "";
+      const notes = [];
+      if (unsupportedTransport) {
+        notes.push(`原链接传输协议 "${unsupportedTransport}" 不被 sing-box 原生支持，已回落为 tcp，可能无法连接。`);
+      }
+      if (vlessEnc && vlessEnc.toLowerCase() !== "none") {
+        notes.push(`原链接包含 VLESS encryption="${vlessEnc}"，sing-box 暂不支持非 none 的 VLESS 载荷加密。`);
+      }
 
       const node = createNode({
         tag: safeDecodeURIComponent(url.hash.replace(/^#/, "")) || labelFor(outboundTypes, type),
@@ -7152,23 +7401,26 @@
         udpOverTcp: type === "socks" ? toBoolean(params.get("uot") || params.get("udp_over_tcp")) : false,
         httpPath: type === "http" && url.pathname && url.pathname !== "/" ? url.pathname : "",
         transportType,
-        path: wsEd.path,
+        path: transportType === "grpc" ? "" : wsEd.path,
         host: params.get("host") || "",
-        serviceName: params.get("serviceName") || params.get("service_name") || "",
+        serviceName: transportType === "grpc"
+          ? (params.get("serviceName") || params.get("service_name") || rawPath || "")
+          : (params.get("serviceName") || params.get("service_name") || ""),
         maxEarlyData,
         earlyDataHeaderName,
         tlsEnabled,
         serverName: params.get("sni") || params.get("serverName") || params.get("peer") || "",
         disableSni: toBoolean(params.get("disable_sni") || params.get("disableSni")),
         tlsInsecure: toBoolean(params.get("insecure") || params.get("allowInsecure") || params.get("allow_insecure") || params.get("skip-cert-verify")),
-        tlsCertSha256: pinSha256,
+        tlsCertFullSha256: pinSha256,
         utlsFingerprint: caps.utls ? normalizeUtlsFingerprint(params.get("fp") || params.get("fingerprint")) : "",
         flow: normalizeVlessFlow(params.get("flow")),
         packetEncoding,
         alpn: params.get("alpn") || "",
         realityEnabled: (params.get("security") || "").toLowerCase() === "reality",
-        realityPublicKey: params.get("pbk") || params.get("publicKey") || params.get("public_key") || "",
+        realityPublicKey: (params.get("pbk") || params.get("publicKey") || params.get("public_key") || "").replace(/ /g, "+"),
         realityShortId: params.get("sid") || params.get("shortId") || params.get("short_id") || "",
+        importNote: notes.join(" "),
         source,
       });
       return node;
@@ -7181,19 +7433,34 @@
     try {
       const url = new URL(link);
       const params = url.searchParams;
-      const [uuid, password] = safeDecodeURIComponent(url.username || "").split(/:(.*)/).filter((item) => item !== undefined);
+      let uuid = safeDecodeURIComponent(url.username || "");
+      let password = safeDecodeURIComponent(url.password || "");
+      if (uuid.includes(":")) {
+        const colonIdx = uuid.indexOf(":");
+        const extraPass = uuid.slice(colonIdx + 1);
+        uuid = uuid.slice(0, colonIdx);
+        password = password ? `${extraPass}:${password}` : extraPass;
+      }
+      const rawCc = (params.get("congestion_control") || params.get("congestionControl") || "bbr").trim().toLowerCase().replace(/-/g, "_");
+      const congestionControl = ["bbr", "cubic", "new_reno"].includes(rawCc) ? rawCc : "bbr";
+      const rawUdpMode = (params.get("udp_relay_mode") || params.get("udpRelayMode") || "").trim().toLowerCase();
+      const udpRelayMode = ["native", "quic"].includes(rawUdpMode) ? rawUdpMode : "";
+      const rawHb = (params.get("heartbeat") || params.get("heartbeat_interval") || "").trim();
+      const heartbeat = /^\d+$/.test(rawHb) && Number(rawHb) >= 1000
+        ? normalizeMihomoHeartbeat(rawHb)
+        : normalizeHopInterval(rawHb);
       return createNode({
         tag: safeDecodeURIComponent(url.hash.replace(/^#/, "")) || "TUIC",
         type: "tuic",
         server: stripIpv6Brackets(url.hostname),
         serverPort: Number(url.port) || 443,
-        uuid: uuid || "",
-        password: password || safeDecodeURIComponent(url.password || ""),
-        congestionControl: params.get("congestion_control") || params.get("congestionControl") || "bbr",
-        udpRelayMode: params.get("udp_relay_mode") || params.get("udpRelayMode") || "",
+        uuid,
+        password,
+        congestionControl,
+        udpRelayMode,
         udpOverStream: toBoolean(params.get("udp_over_stream") || params.get("udpOverStream")),
         zeroRttHandshake: toBoolean(params.get("reduce_rtt") || params.get("zero_rtt_handshake") || params.get("zeroRttHandshake")),
-        heartbeat: normalizeHopInterval(params.get("heartbeat") || ""),
+        heartbeat,
         tlsEnabled: true,
         serverName: params.get("sni") || "",
         disableSni: toBoolean(params.get("disable_sni") || params.get("disableSni")),
@@ -7211,13 +7478,20 @@
     try {
       const url = new URL(link.replace(/^hy:\/\//i, "hysteria://"));
       const params = url.searchParams;
+      const rawObfs = (params.get("obfs") || "").trim();
+      const obfsParam = params.get("obfsParam") || params.get("obfs_param") || "";
+      const obfsPassword = obfsParam || (rawObfs && !["none", "xplus"].includes(rawObfs.toLowerCase()) ? rawObfs : "");
+      const proto = (params.get("protocol") || "").trim().toLowerCase();
+      const importNote = proto && proto !== "udp"
+        ? `Hysteria v1 原链接 protocol="${proto}" 不被 sing-box 支持（仅支持 udp）。`
+        : "";
       return createNode({
         tag: safeDecodeURIComponent(url.hash.replace(/^#/, "")) || "Hysteria",
         type: "hysteria",
         server: stripIpv6Brackets(url.hostname),
         serverPort: Number(url.port) || 443,
         password: params.get("auth") || params.get("auth_str") || safeDecodeURIComponent(url.username || ""),
-        obfsPassword: params.get("obfsParam") || params.get("obfs") || "",
+        obfsPassword,
         upMbps: parseMbps(params.get("upmbps") || params.get("up_mbps") || params.get("up")),
         downMbps: parseMbps(params.get("downmbps") || params.get("down_mbps") || params.get("down")),
         tlsEnabled: true,
@@ -7225,6 +7499,7 @@
         tlsInsecure: toBoolean(params.get("insecure") || params.get("allowInsecure")),
         alpn: params.get("alpn") || "",
         utlsFingerprint: "",
+        importNote,
         source,
       });
     } catch (error) {
@@ -7260,15 +7535,29 @@
     try {
       const url = new URL(link);
       const params = url.searchParams;
+      let rawAuth = url.username && url.password
+        ? `${safeDecodeURIComponent(url.username)}:${safeDecodeURIComponent(url.password)}`
+        : safeDecodeURIComponent(url.username || url.password || "");
+      let password = rawAuth;
+      let version = params.get("version") || params.get("v") || 3;
+      let serverName = params.get("sni") || params.get("host") || "";
+      if (url.username && !url.password && !url.username.includes(":")) {
+        const jsonAuth = tryParseJson(safeAtob(url.username));
+        if (jsonAuth && typeof jsonAuth === "object" && !Array.isArray(jsonAuth)) {
+          password = String(jsonAuth.password || "");
+          if (jsonAuth.version) version = jsonAuth.version;
+          if (!serverName && (jsonAuth.host || jsonAuth.sni)) serverName = String(jsonAuth.host || jsonAuth.sni);
+        }
+      }
       return createNode({
         tag: safeDecodeURIComponent(url.hash.replace(/^#/, "")) || "ShadowTLS",
         type: "shadowtls",
         server: stripIpv6Brackets(url.hostname),
         serverPort: Number(url.port) || 443,
-        password: safeDecodeURIComponent(url.username || url.password || ""),
-        shadowtlsVersion: normalizeShadowTlsVersion(params.get("version") || params.get("v") || 3),
+        password,
+        shadowtlsVersion: normalizeShadowTlsVersion(version),
         tlsEnabled: true,
-        serverName: params.get("sni") || params.get("host") || "",
+        serverName,
         tlsInsecure: toBoolean(params.get("insecure") || params.get("allowInsecure")),
         alpn: params.get("alpn") || "",
         utlsFingerprint: normalizeUtlsFingerprint(params.get("fp") || params.get("fingerprint")),
@@ -7318,7 +7607,7 @@
   ]);
   const OUTBOUND_KNOWN_TLS_KEYS = new Set([
     "enabled", "server_name", "disable_sni", "insecure", "alpn", "utls", "reality",
-    "min_version", "max_version", "certificate_public_key_sha256", "certificate",
+    "min_version", "max_version", "certificate_public_key_sha256", "certificate_sha256", "certificate",
     "fragment", "record_fragment", "ech",
   ]);
   const OUTBOUND_KNOWN_TRANSPORT_KEYS = new Set([
@@ -7514,6 +7803,7 @@
       tlsMinVersion: outbound.tls?.min_version || "",
       tlsMaxVersion: outbound.tls?.max_version || "",
       tlsCertSha256: arrayToText(outbound.tls?.certificate_public_key_sha256),
+      tlsCertFullSha256: arrayToText(outbound.tls?.certificate_sha256),
       tlsCertificate,
       utlsFingerprint,
       alpn: arrayToText(outbound.tls?.alpn),
@@ -9232,7 +9522,7 @@
 
   function isTlsEnabled(params, type) {
     const security = (params.get("security") || params.get("tls") || "").toLowerCase();
-    if (["tls", "reality", "1", "true"].includes(security)) return true;
+    if (["tls", "reality", "xtls", "1", "true"].includes(security)) return true;
     if (protocolRequiresTls(type)) return true;
     return false;
   }
@@ -9520,6 +9810,7 @@
       tlsMinVersion: "",
       tlsMaxVersion: "",
       tlsCertSha256: "",
+      tlsCertFullSha256: "",
       tlsCertificate: "",
       utlsFingerprint: "",
       alpn: "",
@@ -9541,6 +9832,7 @@
       multiplexBrutalUpMbps: 0,
       multiplexBrutalDownMbps: 0,
       extraJson: "",
+      importNote: "",
       source: "manual",
       folderId: "",
       ...node,

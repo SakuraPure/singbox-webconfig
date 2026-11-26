@@ -1949,7 +1949,7 @@ for (const [version, target] of [["1.15.0-alpha.13", "1.15.x"], ["1.16.0-beta.1"
     "vless://11111111-1111-1111-1111-111111111111@[2001:db8::10]:443?security=tls&sni=v6.example.com&type=httpupgrade&host=up.example.com&path=%2Fup&packetEncoding=#VLESS-IPv6-Upgrade",
     "vless://22222222-2222-2222-2222-222222222222@ed.example.com:443?security=tls&type=ws&path=%2Fchat%3Fed%3D2048&host=edge.example.com#VLESS-WS-ED",
     "trojan://tr-pw@[2001:db8::11]:443?sni=tr.example.com&type=quic#Trojan-QUIC-IPv6",
-    "hy2://hy2-pw@[2001:db8::12]:443?sni=hy2.example.com&fp=chrome&upmbps=100&downmbps=500&pinSHA256=sha256/ABC123#Hy2-NoUtls-BW",
+    "hy2://hy2-pw@[2001:db8::12]:443?sni=hy2.example.com&fp=chrome&upmbps=100&downmbps=500&pinSHA256=19BF2EA5E000A5DCAA46816795B796A7C8658608E4F9ED83203427CCC191C31D#Hy2-NoUtls-BW",
     "tuic://33333333-3333-3333-3333-333333333333:tuic-pw@[2001:db8::13]:443?sni=tuic.example.com&alpn=h3&congestion_control=bbr&udp_relay_mode=quic&reduce_rtt=1&heartbeat=15&disable_sni=1&allow_insecure=1#TUIC-Full",
     "anytls://any-pw@any.example.com:443?sni=any.example.com&idle_session_check_interval=20s&idle_session_timeout=45s&min_idle_session=3#AnyTLS-Pool",
     "ss://YWVzLTI1Ni1nY206c3MtcHc=@obfs.example.com:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dwww.bing.com&uot=1#SS-Obfs-UoT",
@@ -1998,9 +1998,10 @@ for (const [version, target] of [["1.15.0-alpha.13", "1.15.x"], ["1.16.0-beta.1"
     hy2Bw?.up_mbps !== 100 ||
     hy2Bw?.down_mbps !== 500 ||
     hy2Bw?.tls?.utls ||
-    hy2Bw?.tls?.certificate_public_key_sha256?.[0] !== "sha256/ABC123"
+    hy2Bw?.tls?.certificate_public_key_sha256 ||
+    hy2Bw?.tls?.certificate_sha256
   ) {
-    throw new Error(`Unexpected Hy2-NoUtls-BW outbound: ${JSON.stringify(hy2Bw)}`);
+    throw new Error(`Unexpected Hy2-NoUtls-BW outbound (pinSHA256 must not populate certificate_public_key_sha256 under 1.14): ${JSON.stringify(hy2Bw)}`);
   }
 
   const tuicFull = byTag("TUIC-Full");
@@ -2364,7 +2365,7 @@ for (const [version, target] of [["1.15.0-alpha.13", "1.15.x"], ["1.16.0-beta.1"
     serverPort: 443,
     password: "pw",
     bbrProfile: "aggressive",
-    tlsCertSha256: "sha256/PIN1, sha256/PIN2",
+    tlsCertSha256: "0bHCu60fa7aTSpNQRQ9k3GJfCauwEL8C50K5MvjyNR4=, 19BF2EA5E000A5DCAA46816795B796A7C8658608E4F9ED83203427CCC191C31D",
     tlsMinVersion: "1.3",
   });
   workshop.api.saveItem("nodes", null, {
@@ -2447,7 +2448,7 @@ for (const [version, target] of [["1.15.0-alpha.13", "1.15.x"], ["1.16.0-beta.1"
 
   if (
     mSnell6?.version !== 6 || mSnell6?.mode !== "unshaped" || "obfs_mode" in mSnell6 ||
-    mHy2Bbr?.bbr_profile !== "aggressive" || JSON.stringify(mHy2Bbr?.tls?.certificate_public_key_sha256) !== '["sha256/PIN1","sha256/PIN2"]' ||
+    mHy2Bbr?.bbr_profile !== "aggressive" || JSON.stringify(mHy2Bbr?.tls?.certificate_public_key_sha256) !== '["0bHCu60fa7aTSpNQRQ9k3GJfCauwEL8C50K5MvjyNR4="]' ||
     "version" in (mHttp2 || {}) || "disable_version_fallback" in (mHttp2 || {}) ||
     mTor?.executable_path !== "/usr/bin/tor" || mTor?.data_directory !== "/var/lib/tor" || JSON.stringify(mTor?.extra_args) !== '["--quiet","--sandbox"]' || mTor?.torrc?.ClientOnly !== "1" ||
     JSON.stringify(mSsh?.host_key) !== '["ssh-ed25519 AAAA1","ssh-ed25519 AAAA2"]' || mSsh?.client_version !== "SSH-2.0-OpenSSH_9.0" ||
@@ -2459,13 +2460,25 @@ for (const [version, target] of [["1.15.0-alpha.13", "1.15.x"], ["1.16.0-beta.1"
   }
 
   const manualWarnings = workshop.api.validateConfig(workshop.api.buildConfig()).join("\n");
-  if (!manualWarnings.includes("12–255 字节") || !manualWarnings.includes("TLS 最低版本") || !manualWarnings.includes("disable_version_fallback 需要 sing-box 1.15+")) {
-    throw new Error(`Expected Snell v6 psk, TLS min>max and HTTP 1.15+ warnings, got: ${manualWarnings}`);
+  if (
+    !manualWarnings.includes("12–255 字节") ||
+    !manualWarnings.includes("TLS 最低版本") ||
+    !manualWarnings.includes("disable_version_fallback 需要 sing-box 1.15+") ||
+    !manualWarnings.includes("整张证书指纹") ||
+    !manualWarnings.includes("64 位 Hex")
+  ) {
+    throw new Error(`Expected Snell v6 psk, TLS min>max, HTTP 1.15+ and pinSHA256 warnings, got: ${manualWarnings}`);
   }
   workshop.api.applyValues({ "meta.version": "1.15.x" });
   const mHttp2In115 = byTag("Manual-HTTP2-NoFallback");
-  if (mHttp2In115?.version !== 2 || mHttp2In115?.disable_version_fallback !== true || "path" in mHttp2In115) {
-    throw new Error(`Expected HTTP version/disable_version_fallback to emit under 1.15.x target: ${JSON.stringify(mHttp2In115)}`);
+  const hy2PinIn115 = byTag("Hy2-NoUtls-BW");
+  const expectedHy2CertB64 = Buffer.from("19BF2EA5E000A5DCAA46816795B796A7C8658608E4F9ED83203427CCC191C31D", "hex").toString("base64");
+  if (
+    mHttp2In115?.version !== 2 || mHttp2In115?.disable_version_fallback !== true || "path" in mHttp2In115 ||
+    JSON.stringify(hy2PinIn115?.tls?.certificate_sha256) !== JSON.stringify([expectedHy2CertB64]) ||
+    hy2PinIn115?.tls?.certificate_public_key_sha256
+  ) {
+    throw new Error(`Expected HTTP 1.15+ fields and Hysteria2 pinSHA256->certificate_sha256 Base64 under 1.15.x: ${JSON.stringify({ mHttp2In115, hy2PinIn115 })}`);
   }
   const describeHy1 = tools.find((tool) => tool.name === "describe_item").run(workshop.api, {
     kind: "nodes",
@@ -2473,6 +2486,99 @@ for (const [version, target] of [["1.15.0-alpha.13", "1.15.x"], ["1.16.0-beta.1"
   });
   if (describeHy1.fields.find((f) => f.path === "hysteriaAuth")?.value !== "<hidden>") {
     throw new Error("Expected MCP describe_item to redact hysteriaAuth");
+  }
+}
+
+// Share-link edge cases across protocols (obfs=none/xplus, colon passwords, SS encoding,
+// SOCKS Base64, VMess TCP+HTTP / multi-host SNI / URI format, VLESS headerType/grpc path/xhttp/encryption,
+// TUIC case/hyphen/colon normalization, ShadowTLS Base64 JSON).
+{
+  const workshop = await createHeadlessWorkshop();
+  const byTag = (tag) => workshop.api.buildConfig().outbounds.find((item) => item.tag === tag);
+
+  const ssRawPct = Buffer.from("aes-256-gcm:pw%20raw").toString("base64");
+  const socksB64User = Buffer.from("suser:s:pass").toString("base64");
+  const socksB64Whole = Buffer.from("wuser:wpass@socks-whole.example.com:1088").toString("base64");
+  const stlsB64Json = Buffer.from(JSON.stringify({ version: 3, password: "stls-json-pw", host: "stls.apple.com" })).toString("base64");
+  const vmessTcpHttp = Buffer.from(JSON.stringify({
+    ps: "VMess-TCP-HTTP-MultiHost",
+    add: "vm-http.example.com",
+    port: 443,
+    id: "cccccccc-cccc-cccc-cccc-cccccccccccc",
+    net: "tcp",
+    type: "http",
+    host: "a.example.com,b.example.com",
+    path: "/fake",
+    tls: "tls",
+  })).toString("base64");
+  const vmessUriB64 = Buffer.from("auto:dddddddd-dddd-dddd-dddd-dddddddddddd@vm-uri.example.com:443").toString("base64");
+
+  workshop.api.importText([
+    // 1. Hysteria v1 obfs=none / obfs=xplus must NOT become obfs password
+    "hysteria://hy1-clean.example.com:443?protocol=udp&auth=hy1-pw&obfs=none&upmbps=50&downmbps=100#Hy1-Obfs-None",
+    "hysteria://hy1-xplus.example.com:443?protocol=wechat-video&auth=hy1-pw&obfs=xplus&upmbps=50&downmbps=100#Hy1-Obfs-XplusOnly",
+    // 2. Trojan & AnyTLS passwords with literal colon
+    "trojan://user:secretpass@tr-colon.example.com:443?sni=tr.example.com&type=grpc&path=my-tr-svc#Trojan-Colon-GrpcPath",
+    "anytls://anyuser:anypass@any-colon.example.com:443?sni=any.example.com#AnyTLS-Colon",
+    // 3. SS: Base64 raw password with %20 must not be double-decoded; %3A in plain userinfo must not trigger Base64
+    `ss://${ssRawPct}@ss-b64.example.com:8388#SS-B64-NoDoubleDecode`,
+    "ss://2022-blake3-aes-128-gcm%3AkeyA%3AkeyB@ss-pct.example.com:8388#SS-Pct3A",
+    // 4. SOCKS Base64 formats
+    `socks://${socksB64User}@socks-u.example.com:1080#SOCKS-B64-User`,
+    `socks://${socksB64Whole}#SOCKS-B64-Whole`,
+    // 5. VMess TCP+HTTP masquerade + multi-host SNI + Shadowrocket URI format
+    `vmess://${vmessTcpHttp}`,
+    `vmess://${vmessUriB64}?remarks=VMess-URI-Format&obfs=websocket&path=/sr&obfsParam=sr.example.com&tls=1`,
+    // 6. VLESS: tcp+headerType=http, xtls security, unsupported xhttp & non-none encryption warnings
+    "vless://11111111-1111-1111-1111-111111111111@v-http.example.com:80?type=tcp&headerType=http&host=h1.example.com&path=/v#VLESS-HeaderHttp",
+    "vless://22222222-2222-2222-2222-222222222222@v-xtls.example.com:443?security=xtls&sni=xtls.example.com#VLESS-XTLS",
+    "vless://33333333-3333-3333-3333-333333333333@v-unsup.example.com:443?security=tls&type=xhttp&encryption=mlkem768#VLESS-Unsupported",
+    // 7. TUIC: uppercase/hyphen enums, encoded colon + password, heartbeat ms
+    "tuic://44444444-4444-4444-4444-444444444444%3Ap1:p2@tuic-norm.example.com:443?sni=tuic.example.com&congestion_control=New-Reno&udp_relay_mode=QUIC&heartbeat=10000#TUIC-Norm",
+    // 8. ShadowTLS Base64 JSON userinfo
+    `shadowtls://${stlsB64Json}@stls-b64.example.com:443#STLS-B64`,
+  ].join("\n"), "edge-links.txt");
+
+  const hy1None = byTag("Hy1-Obfs-None");
+  const hy1Xplus = byTag("Hy1-Obfs-XplusOnly");
+  const trColon = byTag("Trojan-Colon-GrpcPath");
+  const anyColon = byTag("AnyTLS-Colon");
+  const ssB64 = byTag("SS-B64-NoDoubleDecode");
+  const ssPct = byTag("SS-Pct3A");
+  const socksU = byTag("SOCKS-B64-User");
+  const socksW = byTag("SOCKS-B64-Whole");
+  const vmTcpHttp = byTag("VMess-TCP-HTTP-MultiHost");
+  const vmUri = byTag("VMess-URI-Format");
+  const vlHttp = byTag("VLESS-HeaderHttp");
+  const vlXtls = byTag("VLESS-XTLS");
+  const tuicNorm = byTag("TUIC-Norm");
+  const stlsB64 = byTag("STLS-B64");
+
+  if (
+    "obfs" in (hy1None || {}) || "obfs" in (hy1Xplus || {}) ||
+    trColon?.password !== "user:secretpass" || trColon?.transport?.type !== "grpc" || trColon?.transport?.service_name !== "my-tr-svc" ||
+    anyColon?.password !== "anyuser:anypass" ||
+    ssB64?.password !== "pw%20raw" ||
+    ssPct?.method !== "2022-blake3-aes-128-gcm" || ssPct?.password !== "keyA:keyB" ||
+    socksU?.username !== "suser" || socksU?.password !== "s:pass" ||
+    socksW?.server !== "socks-whole.example.com" || socksW?.server_port !== 1088 || socksW?.username !== "wuser" || socksW?.password !== "wpass" ||
+    vmTcpHttp?.transport?.type !== "http" || vmTcpHttp?.tls?.server_name !== "a.example.com" ||
+    vmUri?.server !== "vm-uri.example.com" || vmUri?.transport?.type !== "ws" || vmUri?.transport?.path !== "/sr" || vmUri?.tls?.server_name !== "sr.example.com" ||
+    vlHttp?.transport?.type !== "http" || vlHttp?.transport?.path !== "/v" ||
+    vlXtls?.tls?.enabled !== true ||
+    tuicNorm?.uuid !== "44444444-4444-4444-4444-444444444444" || tuicNorm?.password !== "p1:p2" || tuicNorm?.congestion_control !== "new_reno" || tuicNorm?.udp_relay_mode !== "quic" || tuicNorm?.heartbeat !== "10s" ||
+    stlsB64?.version !== 3 || stlsB64?.password !== "stls-json-pw" || stlsB64?.tls?.server_name !== "stls.apple.com"
+  ) {
+    throw new Error(`Unexpected share-link edge case result: ${JSON.stringify({ hy1None, hy1Xplus, trColon, anyColon, ssB64, ssPct, socksU, socksW, vmTcpHttp, vmUri, vlHttp, vlXtls, tuicNorm, stlsB64 })}`);
+  }
+
+  const edgeWarnings = workshop.api.validateConfig(workshop.api.buildConfig()).join("\n");
+  if (
+    !edgeWarnings.includes("wechat-video") ||
+    !edgeWarnings.includes('传输协议 "xhttp"') ||
+    !edgeWarnings.includes('VLESS encryption="mlkem768"')
+  ) {
+    throw new Error(`Expected unsupported share-link protocol warnings, got: ${edgeWarnings}`);
   }
 }
 

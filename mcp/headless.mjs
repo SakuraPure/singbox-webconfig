@@ -147,6 +147,9 @@ export async function createHeadlessWorkshop(options = {}) {
     atob(value) {
       return Buffer.from(value, "base64").toString("binary");
     },
+    btoa(value) {
+      return Buffer.from(value, "binary").toString("base64");
+    },
     confirm: options.confirm || (() => true),
     setTimeout: options.timers ? setTimeout : () => {},
     ...(options.timers ? { clearTimeout, AbortController } : {}),
