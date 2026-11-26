@@ -12,8 +12,8 @@
 
   const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
   const HIDDEN = "<hidden>";
-  const NODE_SECRETS = ["password", "uuid", "username"];
-  const CONFIG_SECRETS = new Set(["password", "uuid", "username", "private_key", "pre_shared_key", "secret", "auth", "auth_str", "token"]);
+  const NODE_SECRETS = ["password", "uuid", "username", "obfsPassword", "psk", "hysteriaAuth", "privateKey", "privateKeyPassphrase"];
+  const CONFIG_SECRETS = new Set(["password", "uuid", "username", "user", "psk", "private_key", "private_key_passphrase", "client_key", "pre_shared_key", "secret", "auth", "auth_str", "token"]);
   const SECRET_SETTINGS = new Set(["settings.clashSecret"]);
   const URL_SETTINGS = new Set(["subscriptionProxy", "subStoreBackend"]);
   const KINDS = ["nodes", "groups", "rules", "ruleSets", "nodeFolders", "subscriptions"];
@@ -63,6 +63,14 @@
   function redactNode(node) {
     const copy = { ...node };
     for (const key of NODE_SECRETS) if (copy[key]) copy[key] = HIDDEN;
+    if (typeof copy.extraJson === "string" && copy.extraJson.trim()) {
+      try {
+        const parsed = JSON.parse(copy.extraJson);
+        if (isPlainObject(parsed)) copy.extraJson = JSON.stringify(redactConfig(parsed), null, 2);
+      } catch {
+        // Leave malformed JSON intact so validation warnings still surface.
+      }
+    }
     return copy;
   }
 

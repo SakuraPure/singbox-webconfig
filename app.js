@@ -123,16 +123,180 @@
     { value: "trojan", label: "Trojan" },
     { value: "hysteria2", label: "Hysteria2" },
     { value: "tuic", label: "TUIC" },
+    { value: "anytls", label: "AnyTLS" },
+    { value: "shadowtls", label: "ShadowTLS" },
     { value: "socks", label: "SOCKS" },
     { value: "http", label: "HTTP" },
-    { value: "anytls", label: "AnyTLS" },
-    { value: "mieru", label: "Mieru" },
-    { value: "shadowtls", label: "ShadowTLS" },
+    { value: "hysteria", label: "Hysteria" },
+    { value: "naive", label: "Naive" },
+    { value: "snell", label: "Snell" },
+    { value: "ssh", label: "SSH" },
+    { value: "tor", label: "Tor" },
+    { value: "mieru", label: "Mieru (非官方)" },
   ];
 
   // 这些协议在 sing-box 中强制要求 TLS（缺 tls 会在启动时报 TLS required），
   // 定义在此处以保证初始 normalizeState() 时已初始化。
-  const tlsRequiredProtocols = new Set(["trojan", "hysteria2", "tuic", "anytls", "shadowtls"]);
+  const tlsRequiredProtocols = new Set(["trojan", "hysteria2", "tuic", "anytls", "shadowtls", "hysteria", "naive"]);
+
+  const NODE_PROTOCOL_META = {
+    vless: {
+      transport: true,
+      tls: "optional",
+      utls: true,
+      reality: true,
+      multiplex: true,
+      network: true,
+      summary: "支持 TCP / WS / gRPC / HTTP / HTTPUpgrade / QUIC 传输，可选 TLS 或 Reality。",
+    },
+    vmess: {
+      transport: true,
+      tls: "optional",
+      utls: true,
+      reality: false,
+      multiplex: true,
+      network: true,
+      summary: "支持多种 V2Ray 传输、加密方式、Padding 与 Packet Encoding，可选 TLS。",
+    },
+    trojan: {
+      transport: true,
+      tls: "required",
+      utls: true,
+      reality: false,
+      multiplex: true,
+      network: true,
+      summary: "强制启用 TLS，支持 TCP / WS / gRPC / HTTP / HTTPUpgrade / QUIC 传输与 Multiplex。",
+    },
+    shadowsocks: {
+      transport: false,
+      tls: "none",
+      utls: false,
+      reality: false,
+      multiplex: true,
+      network: true,
+      summary: "支持加密方法、SIP003 插件（obfs-local / v2ray-plugin）、UDP over TCP 与 Multiplex；如需 ShadowTLS，请在「链式上游」选择 ShadowTLS 节点。",
+    },
+    hysteria2: {
+      transport: false,
+      tls: "required",
+      utls: false,
+      reality: false,
+      multiplex: false,
+      network: true,
+      summary: "基于 QUIC 且强制启用 TLS（不使用 uTLS），支持端口跳跃（server_ports）、带宽控制与 Salamander 混淆。",
+    },
+    tuic: {
+      transport: false,
+      tls: "required",
+      utls: false,
+      reality: false,
+      multiplex: false,
+      network: true,
+      summary: "基于 QUIC 且强制启用 TLS（不使用 uTLS），支持拥塞控制、UDP 转发模式、0-RTT 与心跳间隔。",
+    },
+    anytls: {
+      transport: false,
+      tls: "required",
+      utls: true,
+      reality: false,
+      multiplex: false,
+      network: false,
+      summary: "强制启用 TLS 的 AnyTLS 出站，支持空闲会话池参数。",
+    },
+    shadowtls: {
+      transport: false,
+      tls: "required",
+      utls: true,
+      reality: false,
+      multiplex: false,
+      network: false,
+      summary: "强制启用 TLS 的传输前置节点，供 Shadowsocks 等节点通过「链式上游」连接。",
+    },
+    socks: {
+      transport: false,
+      tls: "none",
+      utls: false,
+      reality: false,
+      multiplex: false,
+      network: true,
+      summary: "标准 SOCKS4 / 4a / 5 代理出站，支持认证与 UDP over TCP。",
+    },
+    http: {
+      transport: false,
+      tls: "optional",
+      utls: true,
+      reality: false,
+      multiplex: false,
+      network: false,
+      summary: "HTTP/HTTPS 代理出站，支持认证、HTTP 版本、自定义路径与请求头及 TLS。",
+    },
+    hysteria: {
+      transport: false,
+      tls: "required",
+      utls: false,
+      reality: false,
+      multiplex: false,
+      network: true,
+      summary: "Hysteria v1 出站，基于 QUIC 且强制启用 TLS（不使用 uTLS）。",
+    },
+    naive: {
+      transport: false,
+      tls: "required",
+      utls: false,
+      reality: false,
+      multiplex: false,
+      network: false,
+      summary: "NaiveProxy 出站（需内核带 with_naive_outbound 构建），支持 HTTP/2 与 QUIC。",
+    },
+    snell: {
+      transport: false,
+      tls: "none",
+      utls: false,
+      reality: false,
+      multiplex: false,
+      network: false,
+      summary: "sing-box 1.14+ 原生 Snell 出站（支持 v4 / v6）。",
+    },
+    ssh: {
+      transport: false,
+      tls: "none",
+      utls: false,
+      reality: false,
+      multiplex: false,
+      network: false,
+      summary: "SSH 隧道出站，支持密码或私钥认证。",
+    },
+    tor: {
+      transport: false,
+      tls: "none",
+      utls: false,
+      reality: false,
+      multiplex: false,
+      network: false,
+      summary: "Tor 出站（高级参数可通过下方「高级透传 JSON」配置）。",
+    },
+    mieru: {
+      transport: false,
+      tls: "none",
+      utls: false,
+      reality: false,
+      multiplex: false,
+      network: false,
+      summary: "非官方 sing-box 内核原生协议（仅 mbox 等第三方分支支持），官方内核启动会报错。",
+    },
+  };
+
+  function nodeProtocolMeta(type) {
+    return NODE_PROTOCOL_META[type] || {
+      transport: false,
+      tls: protocolRequiresTls(type) ? "required" : "optional",
+      utls: false,
+      reality: false,
+      multiplex: false,
+      network: false,
+      summary: "",
+    };
+  }
 
   // ShadowTLS only carries another node's traffic (that node chains to it via detour);
   // selecting it directly in a group would not proxy anything.
@@ -672,6 +836,7 @@
 
   let state = normalizeState(loadState() || createDefaultState());
   let currentNodeId = null;
+  let nodeDialogDraft = null;
   let currentGroupId = null;
   let currentRuleId = null;
   let currentRuleSetId = null;
@@ -2308,9 +2473,13 @@
     const folderLabel = node.folderId
       ? `文件夹: ${(folderNames ? folderNames.get(node.folderId) : nodeFolderName(node.folderId)) || "未分类"}`
       : "未分类";
+    const serverPorts = node.type === "hysteria2" ? formatHysteria2ServerPorts(node.serverPorts) : "";
+    const addressPort = node.serverPort > 0 ? node.serverPort : serverPorts;
     const detail = [
       folderLabel,
-      node.server ? `${node.server}:${node.serverPort || ""}` : "",
+      node.server ? (addressPort ? `${node.server}:${addressPort}` : node.server) : "",
+      node.type === "hysteria2" && node.serverPort > 0 && serverPorts ? `跳跃: ${serverPorts}` : "",
+      node.type === "hysteria2" && normalizeHysteria2ObfsType(node.obfsType) === "salamander" ? "Salamander" : "",
       node.transportType && node.transportType !== "tcp" ? node.transportType : "",
       node.detour ? `链: ${node.detour}` : "",
       node.tlsEnabled ? "TLS" : "",
@@ -2494,6 +2663,16 @@
     els.rulesetHubInput.addEventListener("change", handleRulesetHubFile);
 
     els.nodeForm.addEventListener("submit", saveNodeFromDialog);
+    els.nodeFormFields.addEventListener("change", (event) => {
+      if (event.target.closest?.("#nodeTransport, #nodeTls, #nodeReality, #nodeEch, #nodeMux, #nodeMuxBrutal, #nodePlugin, #nodeObfsType, #nodeShadowTlsVersion, #nodeSnellVersion, #nodeObfsMode, #nodeNaiveQuic, #nodeSocksVersion, #nodeUdpOverTcp, #nodeUdpOverStream, #nodeHttpVersion, #nodeDetour")) {
+        updateNodeFormVisibility();
+      }
+    });
+    els.nodeFormFields.addEventListener("input", (event) => {
+      if (event.target.closest?.("#nodeServerPorts, #nodeUpMbps, #nodeDownMbps")) {
+        updateNodeFormVisibility();
+      }
+    });
     els.groupForm.addEventListener("submit", saveGroupFromDialog);
     els.ruleForm.addEventListener("submit", saveRuleFromDialog);
     els.ruleSetForm.addEventListener("submit", saveRuleSetFromDialog);
@@ -2508,6 +2687,12 @@
       ruleReorderState.suppressClick = false;
       event.preventDefault();
       event.stopPropagation();
+      return;
+    }
+
+    const protocolButton = event.target.closest("[data-node-protocol]");
+    if (protocolButton) {
+      switchNodeDialogProtocol(protocolButton.dataset.nodeProtocol);
       return;
     }
 
@@ -3714,71 +3899,316 @@
     return [service];
   }
 
+  function parseNodeExtraJson(value) {
+    const text = String(value || "").trim();
+    if (!text) return null;
+    const parsed = tryParseJson(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  }
+
+  function mergeExtraObject(extraObj, builtObj) {
+    const extra = extraObj && typeof extraObj === "object" && !Array.isArray(extraObj) ? clone(extraObj) : null;
+    if (!extra) return builtObj;
+    if (!builtObj) return extra;
+    const merged = { ...extra, ...builtObj };
+    for (const key of Object.keys(extra)) {
+      if (extra[key] && typeof extra[key] === "object" && !Array.isArray(extra[key]) &&
+          builtObj[key] && typeof builtObj[key] === "object" && !Array.isArray(builtObj[key])) {
+        merged[key] = mergeExtraObject(extra[key], builtObj[key]);
+      }
+    }
+    return merged;
+  }
+
+  function parseHeadersObject(value) {
+    if (!value) return {};
+    if (typeof value === "object" && !Array.isArray(value)) {
+      const result = {};
+      for (const [k, v] of Object.entries(value)) {
+        const key = String(k || "").trim();
+        if (!key || v === undefined || v === null || v === "") continue;
+        result[key] = Array.isArray(v) ? v.map(String) : String(v);
+      }
+      return result;
+    }
+    const text = String(value).trim();
+    if (!text) return {};
+    if (text.startsWith("{")) {
+      const parsed = tryParseJson(text);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parseHeadersObject(parsed);
+    }
+    const result = {};
+    for (const line of text.split(/\r?\n/)) {
+      const idx = line.indexOf(":");
+      if (idx <= 0) continue;
+      const key = line.slice(0, idx).trim();
+      const val = line.slice(idx + 1).trim();
+      if (key && val) result[key] = val;
+    }
+    return result;
+  }
+
+  function formatHeadersObject(headers, skipHost = false) {
+    const obj = parseHeadersObject(headers);
+    const lines = [];
+    for (const [key, val] of Object.entries(obj)) {
+      if (skipHost && key.toLowerCase() === "host") continue;
+      lines.push(`${key}: ${Array.isArray(val) ? val.join(", ") : val}`);
+    }
+    return lines.join("\n");
+  }
+
+  function parseKeyValueMap(value) {
+    if (!value) return {};
+    if (typeof value === "object" && !Array.isArray(value)) {
+      const result = {};
+      for (const [k, v] of Object.entries(value)) {
+        const key = String(k || "").trim();
+        if (!key || v === undefined || v === null || v === "") continue;
+        result[key] = String(v);
+      }
+      return result;
+    }
+    const text = String(value).trim();
+    if (!text) return {};
+    if (text.startsWith("{")) {
+      const parsed = tryParseJson(text);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parseKeyValueMap(parsed);
+    }
+    const result = {};
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const match = /^([^:=\s]+)\s*(?:[:=]|\s)\s*(.+)$/.exec(trimmed);
+      if (match) result[match[1].trim()] = match[2].trim();
+    }
+    return result;
+  }
+
+  function formatKeyValueMap(value) {
+    const obj = parseKeyValueMap(value);
+    return Object.entries(obj).map(([k, v]) => `${k}: ${v}`).join("\n");
+  }
+
+  function buildUdpOverTcpOption(enabled, version) {
+    if (!enabled) return undefined;
+    if (String(version || "") === "1") return { enabled: true, version: 1 };
+    return true;
+  }
+
   function nodeToOutbound(node, resolverContext = null) {
+    const extra = parseNodeExtraJson(node.extraJson) || {};
+    const { tls: extraTls, transport: extraTransport, multiplex: extraMultiplex, ...extraTop } = extra;
     const base = {
+      ...clone(extraTop),
       type: node.type,
       tag: node.tag,
-      server: node.server,
-      server_port: numberOr(node.serverPort, 443),
     };
+    if (node.type !== "tor") {
+      base.server = node.server;
+      base.server_port = numberOr(node.serverPort, 443);
+    }
 
     if (node.type === "shadowsocks") {
       Object.assign(base, {
         method: node.method || "2022-blake3-aes-128-gcm",
         password: node.password || "",
       });
+      if (node.plugin) {
+        base.plugin = node.plugin;
+        if (node.pluginOpts) base.plugin_opts = node.pluginOpts;
+      }
+      const uot = buildUdpOverTcpOption(node.udpOverTcp, node.udpOverTcpVersion);
+      if (uot !== undefined) base.udp_over_tcp = uot;
+      if (node.network) base.network = node.network;
     } else if (node.type === "vmess") {
       Object.assign(base, {
         uuid: node.uuid || "",
         security: node.security || "auto",
         alter_id: numberOr(node.alterId, 0),
       });
+      if (node.globalPadding) base.global_padding = true;
+      if (node.authenticatedLength) base.authenticated_length = true;
+      if (node.packetEncoding) base.packet_encoding = node.packetEncoding;
+      if (node.network) base.network = node.network;
     } else if (node.type === "vless") {
       Object.assign(base, {
         uuid: node.uuid || "",
-        packet_encoding: node.packetEncoding || "xudp",
       });
+      if (node.packetEncoding) base.packet_encoding = node.packetEncoding;
       if (node.flow) base.flow = node.flow;
+      if (node.network) base.network = node.network;
     } else if (node.type === "trojan" || node.type === "hysteria2" || node.type === "anytls") {
       Object.assign(base, {
         password: node.password || "",
       });
+      if (node.type === "trojan" && node.network) base.network = node.network;
+      if (node.type === "hysteria2") {
+        const serverPorts = parseHysteria2ServerPortsList(node.serverPorts);
+        if (serverPorts.length) {
+          base.server_ports = serverPorts;
+          if (!node.serverPort || Number(node.serverPort) <= 0) delete base.server_port;
+          const hopInterval = normalizeHopInterval(node.hopInterval);
+          if (hopInterval) base.hop_interval = hopInterval;
+        }
+        const upMbps = Number(node.upMbps) || 0;
+        const downMbps = Number(node.downMbps) || 0;
+        if (upMbps > 0) base.up_mbps = upMbps;
+        if (downMbps > 0) base.down_mbps = downMbps;
+        if (upMbps <= 0 && downMbps <= 0 && node.bbrProfile) {
+          base.bbr_profile = node.bbrProfile;
+        }
+        const obfsType = normalizeHysteria2ObfsType(node.obfsType);
+        const obfsPassword = String(node.obfsPassword || "");
+        if (obfsType === "salamander" && obfsPassword) {
+          base.obfs = { type: "salamander", password: obfsPassword };
+        }
+        if (node.network) base.network = node.network;
+      }
+      if (node.type === "anytls") {
+        const checkInterval = normalizeHopInterval(node.idleSessionCheckInterval);
+        const idleTimeout = normalizeHopInterval(node.idleSessionTimeout);
+        if (checkInterval) base.idle_session_check_interval = checkInterval;
+        if (idleTimeout) base.idle_session_timeout = idleTimeout;
+        if (Number(node.minIdleSession) > 0) base.min_idle_session = Number(node.minIdleSession);
+      }
     } else if (node.type === "tuic") {
       Object.assign(base, {
         uuid: node.uuid || "",
         password: node.password || "",
         congestion_control: node.congestionControl || "bbr",
       });
-    } else if (node.type === "socks" || node.type === "http") {
+      if (node.udpOverStream) {
+        base.udp_over_stream = true;
+      } else if (node.udpRelayMode) {
+        base.udp_relay_mode = node.udpRelayMode;
+      }
+      if (node.zeroRttHandshake) base.zero_rtt_handshake = true;
+      const heartbeat = normalizeHopInterval(node.heartbeat);
+      if (heartbeat) base.heartbeat = heartbeat;
+      if (node.network) base.network = node.network;
+    } else if (node.type === "socks") {
+      const socksVer = node.socksVersion || "5";
+      if (socksVer !== "5") base.version = socksVer;
+      if (node.username) base.username = node.username;
+      if (socksVer === "5" && node.password) base.password = node.password;
+      if (socksVer === "5") {
+        const uot = buildUdpOverTcpOption(node.udpOverTcp, node.udpOverTcpVersion);
+        if (uot !== undefined) base.udp_over_tcp = uot;
+      }
+      if (node.network) base.network = node.network;
+    } else if (node.type === "http") {
       if (node.username) base.username = node.username;
       if (node.password) base.password = node.password;
+      const httpVer = targetsSingBox115() && node.httpVersion ? Number(node.httpVersion) : 0;
+      if (httpVer) base.version = httpVer;
+      if (httpVer !== 2 && httpVer !== 3 && node.httpPath) base.path = node.httpPath;
+      if (targetsSingBox115() && httpVer !== 1 && node.httpDisableVersionFallback) base.disable_version_fallback = true;
+      const httpHeaders = parseHeadersObject(node.httpHeaders);
+      if (Object.keys(httpHeaders).length) base.headers = mergeExtraObject(base.headers, httpHeaders);
     } else if (node.type === "shadowtls") {
       const version = normalizeShadowTlsVersion(node.shadowtlsVersion);
       base.version = version;
       if (version > 1) base.password = node.password || "";
+    } else if (node.type === "hysteria") {
+      if (Number(node.upMbps) > 0) base.up_mbps = Number(node.upMbps);
+      if (Number(node.downMbps) > 0) base.down_mbps = Number(node.downMbps);
+      if (node.obfsPassword) base.obfs = node.obfsPassword;
+      if (node.hysteriaAuth) base.auth = node.hysteriaAuth;
+      else if (node.password) base.auth_str = node.password;
+      if (Number(node.recvWindowConn) > 0) base.recv_window_conn = Number(node.recvWindowConn);
+      if (Number(node.recvWindow) > 0) base.recv_window = Number(node.recvWindow);
+      if (node.disableMtuDiscovery) base.disable_mtu_discovery = true;
+      if (node.network) base.network = node.network;
+    } else if (node.type === "naive") {
+      if (node.username) base.username = node.username;
+      if (node.password) base.password = node.password;
+      if (Number(node.insecureConcurrency) > 0) base.insecure_concurrency = Number(node.insecureConcurrency);
+      if (node.udpOverTcp) base.udp_over_tcp = true;
+      if (node.naiveQuic) {
+        base.quic = true;
+        if (node.congestionControl) base.quic_congestion_control = node.congestionControl;
+      }
+      const extraHeaders = parseHeadersObject(node.httpHeaders);
+      if (Object.keys(extraHeaders).length) base.extra_headers = mergeExtraObject(base.extra_headers, extraHeaders);
+    } else if (node.type === "snell") {
+      base.psk = node.psk || node.password || "";
+      const snellVer = Number(node.snellVersion) === 6 ? 6 : 4;
+      base.version = snellVer;
+      if (snellVer === 6) {
+        if (node.snellMode) base.mode = node.snellMode;
+      } else if (node.obfsMode) {
+        base.obfs_mode = node.obfsMode;
+        if (node.obfsHost) base.obfs_host = node.obfsHost;
+      }
+    } else if (node.type === "ssh") {
+      if (node.username) base.user = node.username;
+      if (node.password) base.password = node.password;
+      if (node.privateKey) base.private_key = node.privateKey;
+      if (node.privateKeyPath) base.private_key_path = node.privateKeyPath;
+      if (node.privateKeyPassphrase) base.private_key_passphrase = node.privateKeyPassphrase;
+      const hostKeys = String(node.sshHostKey || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      if (hostKeys.length) base.host_key = hostKeys;
+      const hostKeyAlgs = splitList(node.sshHostKeyAlgorithms);
+      if (hostKeyAlgs.length) base.host_key_algorithms = hostKeyAlgs;
+      if (node.sshClientVersion) base.client_version = node.sshClientVersion;
+    } else if (node.type === "tor") {
+      if (node.torExecutablePath) base.executable_path = node.torExecutablePath;
+      if (node.torDataDirectory) base.data_directory = node.torDataDirectory;
+      const torArgs = String(node.torExtraArgs || "").split(/\r?\n|\s+/).map((item) => item.trim()).filter(Boolean);
+      if (torArgs.length) base.extra_args = torArgs;
+      const torrc = parseKeyValueMap(node.torrc);
+      if (Object.keys(torrc).length) base.torrc = mergeExtraObject(base.torrc, torrc);
+    } else if (node.type === "mieru") {
+      if (node.username) base.username = node.username;
+      if (node.password) base.password = node.password;
     }
 
     if (node.detour && node.detour !== "DIRECT" && node.detour !== node.tag) {
       base.detour = node.detour;
+      delete base.domain_resolver;
     } else {
       const domainResolver = buildNodeDomainResolver(node, resolverContext);
       if (domainResolver) base.domain_resolver = domainResolver;
+      const connectTimeout = normalizeHopInterval(node.connectTimeout);
+      if (connectTimeout) base.connect_timeout = connectTimeout;
+      if (node.tcpFastOpen) base.tcp_fast_open = true;
+      if (node.tcpMultiPath) base.tcp_multi_path = true;
+      if (node.udpFragment === "true") base.udp_fragment = true;
+      else if (node.udpFragment === "false") base.udp_fragment = false;
     }
 
-    const tls = buildTls(node);
+    const tls = buildTls(node, extraTls);
     if (tls) base.tls = tls;
 
-    const transport = buildTransport(node);
+    const transport = buildTransport(node, extraTransport);
     if (transport && ["vmess", "vless", "trojan"].includes(node.type)) {
       base.transport = transport;
     }
 
     if (node.multiplexEnabled && ["vmess", "vless", "trojan", "shadowsocks"].includes(node.type)) {
-      base.multiplex = {
+      const multiplex = {
         enabled: true,
         protocol: node.multiplexProtocol || "smux",
-        max_connections: numberOr(node.multiplexMaxConnections, 4),
       };
+      const maxStreams = Number(node.multiplexMaxStreams) || 0;
+      const maxConns = Number(node.multiplexMaxConnections) || 0;
+      const minStreams = Number(node.multiplexMinStreams) || 0;
+      if (maxStreams > 0) {
+        multiplex.max_streams = maxStreams;
+      } else {
+        if (maxConns > 0) multiplex.max_connections = maxConns;
+        if (minStreams > 0) multiplex.min_streams = minStreams;
+      }
+      if (node.multiplexPadding) multiplex.padding = true;
+      if (node.multiplexBrutalEnabled) {
+        multiplex.brutal = {
+          enabled: true,
+          ...(Number(node.multiplexBrutalUpMbps) > 0 ? { up_mbps: Number(node.multiplexBrutalUpMbps) } : {}),
+          ...(Number(node.multiplexBrutalDownMbps) > 0 ? { down_mbps: Number(node.multiplexBrutalDownMbps) } : {}),
+        };
+      }
+      base.multiplex = mergeExtraObject(extraMultiplex, multiplex);
     }
 
     removeEmpty(base);
@@ -3818,30 +4248,59 @@
     return validNodeDomainStrategies.has(strategy) ? strategy : "";
   }
 
-  function buildTls(node) {
-    // trojan/hysteria2/tuic/anytls 没有 TLS 就无法在 sing-box 中初始化，按强制开启处理。
-    if (!node.tlsEnabled && !node.realityEnabled && !protocolRequiresTls(node.type)) return null;
+  function buildTls(node, extraTls = null) {
+    const caps = nodeProtocolMeta(node.type);
+    if (caps.tls === "none") return null;
+    // trojan/hysteria2/tuic/anytls/shadowtls/hysteria/naive 没有 TLS 就无法在 sing-box 中初始化，按强制开启处理。
+    const realityEnabled = Boolean(caps.reality && node.realityEnabled);
+    if (!node.tlsEnabled && !realityEnabled && caps.tls !== "required") return null;
 
     const tls = {
       enabled: true,
-      server_name: node.serverName || node.server,
-      insecure: Boolean(node.tlsInsecure),
+      insecure: Boolean(!realityEnabled && node.tlsInsecure),
     };
+    if (node.disableSni) {
+      tls.disable_sni = true;
+      if (node.serverName) tls.server_name = node.serverName;
+    } else {
+      tls.server_name = node.serverName || node.server;
+    }
 
-    // sing-box refuses to start a reality client without uTLS ("uTLS is required by reality client").
-    const utlsFingerprint = normalizeUtlsFingerprint(node.utlsFingerprint) || (node.realityEnabled ? "chrome" : "");
-    if (utlsFingerprint) {
-      tls.utls = {
-        enabled: true,
-        fingerprint: utlsFingerprint,
-      };
+    if (node.tlsMinVersion) tls.min_version = node.tlsMinVersion;
+    if (node.tlsMaxVersion) tls.max_version = node.tlsMaxVersion;
+    const certPins = splitList(node.tlsCertSha256);
+    if (certPins.length) tls.certificate_public_key_sha256 = certPins;
+    const certPem = String(node.tlsCertificate || "").trim();
+    if (certPem) tls.certificate = [certPem];
+
+    // sing-box refuses to start a reality client without uTLS ("uTLS is required by reality client"),
+    // whereas QUIC protocols (hysteria2 / tuic / hysteria / naive) do not support uTLS.
+    if (caps.utls) {
+      const utlsFingerprint = normalizeUtlsFingerprint(node.utlsFingerprint) || (realityEnabled ? "chrome" : "");
+      if (utlsFingerprint) {
+        tls.utls = {
+          enabled: true,
+          fingerprint: utlsFingerprint,
+        };
+      }
     }
 
     if (node.alpn) {
       tls.alpn = splitList(node.alpn);
     }
 
-    if (node.realityEnabled) {
+    if (node.tlsFragment) tls.fragment = true;
+    if (node.tlsRecordFragment) tls.record_fragment = true;
+
+    if (node.echEnabled) {
+      const ech = { enabled: true };
+      const echLines = String(node.echConfig || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      if (echLines.length) ech.config = echLines;
+      if (node.echQueryServerName) ech.query_server_name = node.echQueryServerName;
+      tls.ech = ech;
+    }
+
+    if (realityEnabled) {
       tls.reality = {
         enabled: true,
         public_key: node.realityPublicKey || "",
@@ -3849,31 +4308,53 @@
       };
     }
 
-    return tls;
+    return mergeExtraObject(extraTls, tls);
   }
 
-  function buildTransport(node) {
+  function buildTransport(node, extraTransport = null) {
     if (!node.transportType || node.transportType === "tcp") return null;
 
     const transport = {
       type: node.transportType,
     };
+    const customHeaders = parseHeadersObject(node.transportHeaders);
 
     if (node.transportType === "ws") {
       if (node.path) transport.path = node.path;
-      if (node.host) transport.headers = { Host: node.host };
+      const headers = { ...customHeaders };
+      if (node.host) headers.Host = node.host;
+      if (Object.keys(headers).length) transport.headers = headers;
+      if (Number(node.maxEarlyData) > 0) transport.max_early_data = Number(node.maxEarlyData);
+      if (node.earlyDataHeaderName) transport.early_data_header_name = node.earlyDataHeaderName;
+    }
+
+    if (node.transportType === "httpupgrade") {
+      if (node.host) transport.host = node.host;
+      if (node.path) transport.path = node.path;
+      if (Object.keys(customHeaders).length) transport.headers = customHeaders;
     }
 
     if (node.transportType === "grpc") {
       if (node.serviceName) transport.service_name = node.serviceName;
+      const idleTimeout = normalizeHopInterval(node.transportIdleTimeout);
+      const pingTimeout = normalizeHopInterval(node.transportPingTimeout);
+      if (idleTimeout) transport.idle_timeout = idleTimeout;
+      if (pingTimeout) transport.ping_timeout = pingTimeout;
+      if (node.grpcPermitWithoutStream) transport.permit_without_stream = true;
     }
 
     if (node.transportType === "http") {
       if (node.path) transport.path = node.path;
       if (node.host) transport.host = splitList(node.host);
+      if (node.httpMethod) transport.method = node.httpMethod;
+      if (Object.keys(customHeaders).length) transport.headers = customHeaders;
+      const idleTimeout = normalizeHopInterval(node.transportIdleTimeout);
+      const pingTimeout = normalizeHopInterval(node.transportPingTimeout);
+      if (idleTimeout) transport.idle_timeout = idleTimeout;
+      if (pingTimeout) transport.ping_timeout = pingTimeout;
     }
 
-    return transport;
+    return mergeExtraObject(extraTransport, transport);
   }
 
   function groupToOutbound(group, emitted) {
@@ -4159,8 +4640,77 @@
       if (node.type === "vless" && node.flow && node.flow !== "xtls-rprx-vision") {
         warnings.push(`节点 ${node.tag} 的 flow ${node.flow} 不被 sing-box 支持，仅支持 xtls-rprx-vision。`);
       }
-      if (node.type === "anytls" && !String(node.password || "").trim()) {
-        warnings.push(`节点 ${node.tag}（anytls）缺少密码，sing-box 能启动但该节点无法连接。`);
+      if (node.type === "anytls") {
+        if (!String(node.password || "").trim()) {
+          warnings.push(`节点 ${node.tag}（anytls）缺少密码，sing-box 能启动但该节点无法连接。`);
+        }
+        const checkInterval = normalizeHopInterval(node.idleSessionCheckInterval);
+        if (checkInterval && !isValidGoDuration(checkInterval)) {
+          warnings.push(`节点 ${node.tag}（anytls）的空闲检查间隔 "${node.idleSessionCheckInterval}" 需要包含时间单位（如 30s）。`);
+        }
+        const idleTimeout = normalizeHopInterval(node.idleSessionTimeout);
+        if (idleTimeout && !isValidGoDuration(idleTimeout)) {
+          warnings.push(`节点 ${node.tag}（anytls）的空闲超时 "${node.idleSessionTimeout}" 需要包含时间单位（如 30s）。`);
+        }
+      }
+      if (node.type === "tuic") {
+        const heartbeat = normalizeHopInterval(node.heartbeat);
+        if (heartbeat && !isValidGoDuration(heartbeat)) {
+          warnings.push(`节点 ${node.tag}（tuic）的心跳间隔 "${node.heartbeat}" 需要包含时间单位（如 10s）。`);
+        }
+        if (node.udpOverStream && node.udpRelayMode) {
+          warnings.push(`节点 ${node.tag}（tuic）同时设置了 udp_over_stream 与 udp_relay_mode，生成时已优先使用 udp_over_stream。`);
+        }
+      }
+      if (node.type === "shadowsocks" && node.udpOverTcp && node.multiplexEnabled) {
+        warnings.push(`节点 ${node.tag}（shadowsocks）的 udp_over_tcp 与 multiplex 冲突，sing-box 不能同时启用。`);
+      }
+      if (node.multiplexEnabled && Number(node.multiplexMaxStreams) > 0 &&
+          (Number(node.multiplexMaxConnections) > 0 || Number(node.multiplexMinStreams) > 0)) {
+        warnings.push(`节点 ${node.tag} 的 multiplex 同时设置了 max_streams 与 max_connections/min_streams，生成时已优先按 max_streams 输出。`);
+      }
+      if (node.tlsMinVersion && node.tlsMaxVersion && Number(node.tlsMinVersion) > Number(node.tlsMaxVersion)) {
+        warnings.push(`节点 ${node.tag} 的 TLS 最低版本（${node.tlsMinVersion}）高于最高版本（${node.tlsMaxVersion}）。`);
+      }
+      const connectTimeout = normalizeHopInterval(node.connectTimeout);
+      if (connectTimeout && !isValidGoDuration(connectTimeout)) {
+        warnings.push(`节点 ${node.tag} 的连接超时 "${node.connectTimeout}" 需要包含时间单位（如 5s）。`);
+      }
+      if (node.type === "http" && !targetsSingBox115() && (node.httpVersion || node.httpDisableVersionFallback)) {
+        warnings.push(`节点 ${node.tag}（http）的 version / disable_version_fallback 需要 sing-box 1.15+，当前目标版本已省略。`);
+      }
+      if (node.type === "snell") {
+        const snellPsk = String(node.psk || node.password || "").trim();
+        if (!snellPsk) {
+          warnings.push(`节点 ${node.tag}（snell）缺少预共享密钥（psk）。`);
+        } else if (Number(node.snellVersion) === 6) {
+          const pskBytes = typeof TextEncoder === "function"
+            ? new TextEncoder().encode(snellPsk).length
+            : unescape(encodeURIComponent(snellPsk)).length;
+          if (pskBytes < 12 || pskBytes > 255) {
+            warnings.push(`节点 ${node.tag}（snell v6）的 psk 长度为 ${pskBytes} 字节，需在 12–255 字节之间。`);
+          }
+        }
+      }
+      if (node.type === "mieru") {
+        warnings.push(`节点 ${node.tag}（mieru）不是官方 sing-box 原生支持的出站类型，官方内核将无法启动；如需使用请换用支持协议或 mbox 分支。`);
+      }
+      if (String(node.extraJson || "").trim() && !parseNodeExtraJson(node.extraJson)) {
+        warnings.push(`节点 ${node.tag} 的「高级透传 JSON」不是合法 JSON 对象，生成时已忽略。`);
+      }
+      if (node.type === "hysteria2") {
+        for (const token of parseHysteria2ServerPortsList(node.serverPorts)) {
+          if (!isValidHysteria2PortRange(token)) {
+            warnings.push(`节点 ${node.tag}（hysteria2）的端口跳跃格式 "${token}" 无效，应为 起始:结束（如 20000:50000）。`);
+          }
+        }
+        const hopInterval = normalizeHopInterval(node.hopInterval);
+        if (hopInterval && !isValidGoDuration(hopInterval)) {
+          warnings.push(`节点 ${node.tag}（hysteria2）的跳跃间隔 "${node.hopInterval}" 需要包含时间单位（如 30s）。`);
+        }
+        if (normalizeHysteria2ObfsType(node.obfsType) === "salamander" && !String(node.obfsPassword || "").trim()) {
+          warnings.push(`节点 ${node.tag}（hysteria2）启用了 Salamander 混淆但缺少密码，生成时已忽略 obfs。`);
+        }
       }
       if (node.detour) {
         if (node.detour === node.tag) {
@@ -4379,19 +4929,302 @@
 
   function openNodeDialog(id) {
     currentNodeId = id || null;
-    const node = id ? state.nodes.find((item) => item.id === id) : createNode();
+    nodeDialogDraft = id ? clone(state.nodes.find((item) => item.id === id)) : createNode();
     els.nodeDialogTitle.textContent = id ? "编辑节点" : "新增节点";
-    renderNodeForm(node);
+    renderNodeForm(nodeDialogDraft);
     els.nodeDialog.showModal();
   }
 
+  function defaultManualPortFor(type, tlsEnabled = false) {
+    if (type === "tor") return 0;
+    if (type === "socks") return 1080;
+    if (type === "ssh") return 22;
+    if (type === "http" && !tlsEnabled) return 80;
+    return 443;
+  }
+
+  function switchNodeDialogProtocol(nextType) {
+    if (!nextType || !outboundTypes.some((item) => item.value === nextType)) return;
+    const base = nodeDialogDraft || (currentNodeId ? state.nodes.find((item) => item.id === currentNodeId) : createNode());
+    const prevType = base.type || "vless";
+    const prevDefaultPort = defaultManualPortFor(prevType, base.tlsEnabled);
+    const nextNode = collectNodeForm(base);
+    nextNode.type = nextType;
+    const caps = nodeProtocolMeta(nextType);
+    if (caps.tls === "required") nextNode.tlsEnabled = true;
+    else if (caps.tls === "none") nextNode.tlsEnabled = false;
+    else if (nextType === "http" && !currentNodeId && prevType !== "http") nextNode.tlsEnabled = false;
+
+    const nextDefaultPort = defaultManualPortFor(nextType, nextNode.tlsEnabled);
+    if (nextType === "tor") {
+      nextNode.serverPort = 0;
+    } else if (!nextNode.serverPort || nextNode.serverPort === prevDefaultPort) {
+      nextNode.serverPort = nextDefaultPort;
+    }
+
+    if (nextType === "vmess" && prevType === "vless" && nextNode.packetEncoding === "xudp") {
+      nextNode.packetEncoding = "";
+    } else if (nextType === "vless" && prevType !== "vless" && !nextNode.packetEncoding) {
+      nextNode.packetEncoding = "xudp";
+    }
+
+    if (nextType === "naive" && !["bbr", "bbr2", "cubic", "reno"].includes(nextNode.congestionControl)) {
+      nextNode.congestionControl = "bbr";
+    } else if (nextType === "tuic" && !["bbr", "cubic", "new_reno"].includes(nextNode.congestionControl)) {
+      nextNode.congestionControl = "bbr";
+    }
+
+    nodeDialogDraft = nextNode;
+    renderNodeForm(nextNode);
+  }
+
+  function setNodeFormFieldVisible(id, visible) {
+    const field = document.getElementById(id)?.closest?.(".field, .checkbox-field");
+    if (field) field.hidden = !visible;
+  }
+
+  function setElementVisible(id, visible) {
+    const el = document.getElementById(id);
+    if (el) el.hidden = !visible;
+  }
+
+  function updateNodeFormVisibility() {
+    const type = valueOf("nodeType") || "vless";
+    const caps = nodeProtocolMeta(type);
+    const hasDetour = Boolean(valueOf("nodeDetour") && valueOf("nodeDetour") !== "DIRECT");
+    setNodeFormFieldVisible("nodeConnectTimeout", !hasDetour);
+    setNodeFormFieldVisible("nodeTcpFastOpen", !hasDetour);
+    setNodeFormFieldVisible("nodeTcpMultiPath", !hasDetour);
+    setNodeFormFieldVisible("nodeUdpFragment", !hasDetour);
+
+    if (caps.transport) {
+      const transport = valueOf("nodeTransport") || "tcp";
+      setNodeFormFieldVisible("nodePath", transport === "ws" || transport === "http" || transport === "httpupgrade");
+      setNodeFormFieldVisible("nodeHost", transport === "ws" || transport === "http" || transport === "httpupgrade");
+      setNodeFormFieldVisible("nodeServiceName", transport === "grpc");
+      setElementVisible("nodeTransportAdvanced", transport === "ws" || transport === "http" || transport === "httpupgrade" || transport === "grpc");
+      setNodeFormFieldVisible("nodeMaxEarlyData", transport === "ws");
+      setNodeFormFieldVisible("nodeEarlyDataHeaderName", transport === "ws");
+      setNodeFormFieldVisible("nodeHttpMethod", transport === "http");
+      setNodeFormFieldVisible("nodeTransportHeaders", transport === "ws" || transport === "http" || transport === "httpupgrade");
+      setNodeFormFieldVisible("nodeTransportIdleTimeout", transport === "http" || transport === "grpc");
+      setNodeFormFieldVisible("nodeTransportPingTimeout", transport === "http" || transport === "grpc");
+      setNodeFormFieldVisible("nodeGrpcPermitWithoutStream", transport === "grpc");
+    }
+    if (caps.tls !== "none") {
+      const realityOn = caps.reality ? checkedOf("nodeReality") : false;
+      const tlsOn = caps.tls === "required" || checkedOf("nodeTls") || realityOn;
+      const echOn = tlsOn && checkedOf("nodeEch");
+      setNodeFormFieldVisible("nodeServerName", tlsOn);
+      setNodeFormFieldVisible("nodeTlsInsecure", tlsOn && !realityOn);
+      if (caps.utls) setNodeFormFieldVisible("nodeUtls", tlsOn);
+      setNodeFormFieldVisible("nodeAlpn", tlsOn);
+      setElementVisible("nodeTlsAdvanced", tlsOn);
+      setNodeFormFieldVisible("nodeDisableSni", tlsOn);
+      setNodeFormFieldVisible("nodeTlsMinVersion", tlsOn);
+      setNodeFormFieldVisible("nodeTlsMaxVersion", tlsOn);
+      setNodeFormFieldVisible("nodeTlsCertSha256", tlsOn && !realityOn);
+      setNodeFormFieldVisible("nodeTlsCertificate", tlsOn && !realityOn);
+      setNodeFormFieldVisible("nodeTlsFragment", tlsOn);
+      setNodeFormFieldVisible("nodeTlsRecordFragment", tlsOn);
+      setNodeFormFieldVisible("nodeEch", tlsOn);
+      setNodeFormFieldVisible("nodeEchConfig", echOn);
+      setNodeFormFieldVisible("nodeEchQueryServerName", echOn);
+      if (caps.reality) {
+        setNodeFormFieldVisible("nodeRealityPublicKey", realityOn);
+        setNodeFormFieldVisible("nodeRealityShortId", realityOn);
+      }
+    }
+    if (caps.multiplex) {
+      const muxOn = checkedOf("nodeMux");
+      const brutalOn = muxOn && checkedOf("nodeMuxBrutal");
+      setNodeFormFieldVisible("nodeMuxProtocol", muxOn);
+      setNodeFormFieldVisible("nodeMuxMax", muxOn);
+      setElementVisible("nodeMuxAdvanced", muxOn);
+      setNodeFormFieldVisible("nodeMuxMinStreams", muxOn);
+      setNodeFormFieldVisible("nodeMuxMaxStreams", muxOn);
+      setNodeFormFieldVisible("nodeMuxPadding", muxOn);
+      setNodeFormFieldVisible("nodeMuxBrutal", muxOn);
+      setNodeFormFieldVisible("nodeMuxBrutalUp", brutalOn);
+      setNodeFormFieldVisible("nodeMuxBrutalDown", brutalOn);
+    }
+    if (type === "shadowsocks") {
+      setNodeFormFieldVisible("nodePluginOpts", Boolean(valueOf("nodePlugin")));
+      setNodeFormFieldVisible("nodeUdpOverTcpVersion", checkedOf("nodeUdpOverTcp"));
+    }
+    if (type === "socks") {
+      const isSocks5 = (valueOf("nodeSocksVersion") || "5") === "5";
+      setNodeFormFieldVisible("nodePassword", isSocks5);
+      setNodeFormFieldVisible("nodeUdpOverTcp", isSocks5);
+      setNodeFormFieldVisible("nodeUdpOverTcpVersion", isSocks5 && checkedOf("nodeUdpOverTcp"));
+    }
+    if (type === "http") {
+      const httpVer = valueOf("nodeHttpVersion");
+      setNodeFormFieldVisible("nodeHttpPath", httpVer !== "2" && httpVer !== "3");
+      setNodeFormFieldVisible("nodeHttpDisableVersionFallback", httpVer !== "1");
+    }
+    if (type === "tuic") {
+      setNodeFormFieldVisible("nodeUdpRelayMode", !checkedOf("nodeUdpOverStream"));
+    }
+    if (type === "hysteria2") {
+      setNodeFormFieldVisible("nodeHopInterval", Boolean(String(valueOf("nodeServerPorts") || "").trim()));
+      const hasBandwidth = (Number(valueOf("nodeUpMbps")) || 0) > 0 || (Number(valueOf("nodeDownMbps")) || 0) > 0;
+      setNodeFormFieldVisible("nodeBbrProfile", !hasBandwidth);
+      setNodeFormFieldVisible("nodeObfsPassword", normalizeHysteria2ObfsType(valueOf("nodeObfsType")) === "salamander");
+    }
+    if (type === "shadowtls") {
+      setNodeFormFieldVisible("nodePassword", normalizeShadowTlsVersion(valueOf("nodeShadowTlsVersion")) > 1);
+    }
+    if (type === "snell") {
+      const isV6 = Number(valueOf("nodeSnellVersion")) === 6;
+      setNodeFormFieldVisible("nodeSnellMode", isV6);
+      setNodeFormFieldVisible("nodeObfsMode", !isV6);
+      setNodeFormFieldVisible("nodeObfsHost", !isV6 && Boolean(valueOf("nodeObfsMode")));
+    }
+    if (type === "naive") {
+      setNodeFormFieldVisible("nodeCongestion", checkedOf("nodeNaiveQuic"));
+    }
+  }
+
   function renderNodeForm(node) {
+    const type = node.type || "vless";
+    const caps = nodeProtocolMeta(type);
+    const protocolLabel = labelFor(outboundTypes, type);
+    const typeOptions = outboundTypes.map((item) => [item.value, item.label]);
+    recordField("select", "节点类型", "dialog.type", "", typeOptions);
+
+    const hasTransportAdvanced = Boolean(
+      Number(node.maxEarlyData) > 0 || node.earlyDataHeaderName || node.httpMethod ||
+      node.transportHeaders || node.transportIdleTimeout || node.transportPingTimeout || node.grpcPermitWithoutStream
+    );
+    const transportSection = caps.transport ? `
+      <div class="form-section-title full"><span>传输方式</span></div>
+      ${selectField("传输", "dialog.transportType", node.transportType || "tcp", [
+        ["tcp", "TCP"],
+        ["ws", "WebSocket"],
+        ["grpc", "gRPC"],
+        ["http", "HTTP"],
+        ["httpupgrade", "HTTPUpgrade"],
+        ["quic", "QUIC"],
+      ], "nodeTransport")}
+      ${textField("Path", "dialog.path", node.path || "", "/path", "nodePath")}
+      ${textField("Host / HTTP host", "dialog.host", node.host || "", "可逗号分隔（HTTP 传输）", "nodeHost")}
+      ${textField("gRPC service", "dialog.serviceName", node.serviceName || "", "service", "nodeServiceName")}
+      <details class="form-advanced full" id="nodeTransportAdvanced"${hasTransportAdvanced ? " open" : ""}>
+        <summary>传输高级选项（Early Data / 请求头 / 超时）</summary>
+        <div class="form-grid">
+          ${numberField("WS max_early_data", "dialog.maxEarlyData", node.maxEarlyData || 0, "nodeMaxEarlyData", "0 表示关闭；例如 2048")}
+          ${textField("WS early_data_header_name", "dialog.earlyDataHeaderName", node.earlyDataHeaderName || "", "Sec-WebSocket-Protocol", "nodeEarlyDataHeaderName")}
+          ${textField("HTTP method", "dialog.httpMethod", node.httpMethod || "", "默认 GET / PUT", "nodeHttpMethod")}
+          ${textField("传输 idle_timeout", "dialog.transportIdleTimeout", node.transportIdleTimeout || "", "例如 15s", "nodeTransportIdleTimeout")}
+          ${textField("传输 ping_timeout", "dialog.transportPingTimeout", node.transportPingTimeout || "", "例如 15s", "nodeTransportPingTimeout")}
+          ${checkboxField("gRPC permit_without_stream", "dialog.grpcPermitWithoutStream", Boolean(node.grpcPermitWithoutStream), "nodeGrpcPermitWithoutStream")}
+          ${textareaField("自定义传输请求头", "dialog.transportHeaders", node.transportHeaders || "", "每行 Key: Value，如 User-Agent: ...", "nodeTransportHeaders")}
+        </div>
+      </details>
+    ` : "";
+
+    const hasTlsAdvanced = Boolean(
+      node.disableSni || node.tlsMinVersion || node.tlsMaxVersion || node.tlsCertSha256 ||
+      node.tlsCertificate || node.tlsFragment || node.tlsRecordFragment || node.echEnabled ||
+      node.echConfig || node.echQueryServerName
+    );
+    const tlsVersionOptions = [
+      ["", "默认"],
+      ["1.0", "TLS 1.0"],
+      ["1.1", "TLS 1.1"],
+      ["1.2", "TLS 1.2"],
+      ["1.3", "TLS 1.3"],
+    ];
+    const tlsSection = caps.tls !== "none" ? `
+      <div class="form-section-title full">
+        <span>TLS${caps.reality ? " / Reality" : ""} 安全设置</span>
+        ${caps.tls === "required" ? "<small>当前协议强制启用 TLS</small>" : ""}
+      </div>
+      ${caps.tls === "optional" ? checkboxField("启用 TLS", "dialog.tlsEnabled", Boolean(node.tlsEnabled), "nodeTls") : ""}
+      ${textField("SNI / server_name", "dialog.serverName", node.serverName || "", "默认使用 server", "nodeServerName")}
+      ${checkboxField("TLS insecure", "dialog.tlsInsecure", Boolean(node.tlsInsecure), "nodeTlsInsecure")}
+      ${caps.utls ? selectField("uTLS 指纹", "dialog.utlsFingerprint", normalizeUtlsFingerprint(node.utlsFingerprint), utlsFingerprintOptions, "nodeUtls") : ""}
+      ${textField("ALPN", "dialog.alpn", node.alpn || "", "h2,http/1.1", "nodeAlpn")}
+      ${caps.reality ? `
+        ${checkboxField("启用 Reality", "dialog.realityEnabled", Boolean(node.realityEnabled), "nodeReality", "VLESS Reality：SNI 填伪装站点域名，需要服务端的 public key，uTLS 指纹为空时自动使用 chrome。")}
+        ${textField("Reality public_key", "dialog.realityPublicKey", node.realityPublicKey || "", "分享链接中的 pbk", "nodeRealityPublicKey")}
+        ${textField("Reality short_id", "dialog.realityShortId", node.realityShortId || "", "分享链接中的 sid，可留空", "nodeRealityShortId")}
+      ` : ""}
+      <details class="form-advanced full" id="nodeTlsAdvanced"${hasTlsAdvanced ? " open" : ""}>
+        <summary>TLS 高级选项（版本 / 证书固定 / Fragment / ECH）</summary>
+        <div class="form-grid">
+          ${selectField("最低 TLS 版本", "dialog.tlsMinVersion", node.tlsMinVersion || "", tlsVersionOptions, "nodeTlsMinVersion")}
+          ${selectField("最高 TLS 版本", "dialog.tlsMaxVersion", node.tlsMaxVersion || "", tlsVersionOptions, "nodeTlsMaxVersion")}
+          ${checkboxField("禁用 SNI (disable_sni)", "dialog.disableSni", Boolean(node.disableSni), "nodeDisableSni", "不在 ClientHello 发送 SNI；SNI 栏仍可用于校验证书主机名")}
+          ${checkboxField("TLS fragment", "dialog.tlsFragment", Boolean(node.tlsFragment), "nodeTlsFragment")}
+          ${checkboxField("TLS record_fragment", "dialog.tlsRecordFragment", Boolean(node.tlsRecordFragment), "nodeTlsRecordFragment")}
+          ${textField("证书公钥 SHA256 (certificate_public_key_sha256)", "dialog.tlsCertSha256", node.tlsCertSha256 || "", "多个逗号分隔，比 insecure 更安全", "nodeTlsCertSha256")}
+          ${textareaField("自定义证书 PEM (certificate)", "dialog.tlsCertificate", node.tlsCertificate || "", "-----BEGIN CERTIFICATE----- ...", "nodeTlsCertificate")}
+          ${checkboxField("启用 ECH", "dialog.echEnabled", Boolean(node.echEnabled), "nodeEch")}
+          ${textField("ECH query_server_name", "dialog.echQueryServerName", node.echQueryServerName || "", "可选，覆盖查询 ECH 的域名", "nodeEchQueryServerName")}
+          ${textareaField("ECH config", "dialog.echConfig", node.echConfig || "", "每行一条 PEM / Base64 ECH 配置（留空则自动 DNS 查询）", "nodeEchConfig")}
+        </div>
+      </details>
+    ` : "";
+
+    const hasMuxAdvanced = Boolean(
+      Number(node.multiplexMinStreams) > 0 || Number(node.multiplexMaxStreams) > 0 ||
+      node.multiplexPadding || node.multiplexBrutalEnabled
+    );
+    const multiplexSection = caps.multiplex ? `
+      <div class="form-section-title full"><span>Multiplex 多路复用</span></div>
+      ${checkboxField("启用 multiplex", "dialog.multiplexEnabled", Boolean(node.multiplexEnabled), "nodeMux")}
+      ${selectField("multiplex 协议", "dialog.multiplexProtocol", node.multiplexProtocol || "smux", [
+        ["smux", "smux"],
+        ["yamux", "yamux"],
+        ["h2mux", "h2mux"],
+      ], "nodeMuxProtocol")}
+      ${numberField("mux 最大连接 (max_connections)", "dialog.multiplexMaxConnections", node.multiplexMaxConnections ?? 4, "nodeMuxMax", "使用 max_streams 模式时可填 0")}
+      <details class="form-advanced full" id="nodeMuxAdvanced"${hasMuxAdvanced ? " open" : ""}>
+        <summary>Multiplex 进阶与 TCP Brutal</summary>
+        <div class="form-grid">
+          ${numberField("mux min_streams", "dialog.multiplexMinStreams", node.multiplexMinStreams || 0, "nodeMuxMinStreams")}
+          ${numberField("mux max_streams", "dialog.multiplexMaxStreams", node.multiplexMaxStreams || 0, "nodeMuxMaxStreams", "与 max_connections / min_streams 互斥")}
+          ${checkboxField("mux padding", "dialog.multiplexPadding", Boolean(node.multiplexPadding), "nodeMuxPadding")}
+          ${checkboxField("启用 TCP Brutal", "dialog.multiplexBrutalEnabled", Boolean(node.multiplexBrutalEnabled), "nodeMuxBrutal")}
+          ${numberField("Brutal 上行 (Mbps)", "dialog.multiplexBrutalUpMbps", node.multiplexBrutalUpMbps || 0, "nodeMuxBrutalUp")}
+          ${numberField("Brutal 下行 (Mbps)", "dialog.multiplexBrutalDownMbps", node.multiplexBrutalDownMbps || 0, "nodeMuxBrutalDown")}
+        </div>
+      </details>
+    ` : "";
+
+    const hasDialOrExtra = Boolean(
+      node.connectTimeout || node.tcpFastOpen || node.tcpMultiPath || node.udpFragment || node.extraJson
+    );
+
     els.nodeFormFields.innerHTML = `
+      <div class="field full">
+        <label>选择协议（分协议编辑）</label>
+        <input id="nodeType" type="hidden" value="${escapeAttr(type)}" />
+        <div class="protocol-tabs" role="tablist" aria-label="节点协议">
+          ${outboundTypes.map((item) => `
+            <button
+              type="button"
+              class="protocol-tab ${item.value === type ? "active" : ""}"
+              role="tab"
+              aria-selected="${item.value === type ? "true" : "false"}"
+              data-node-protocol="${escapeAttr(item.value)}"
+            >${escapeHtml(item.label)}</button>
+          `).join("")}
+        </div>
+        ${caps.summary ? `<p class="protocol-hint">${escapeHtml(caps.summary)}</p>` : ""}
+      </div>
+      <div class="form-section-title full"><span>基础与路由</span></div>
       ${textField("节点标签", "dialog.tag", node.tag, "唯一 outbound tag", "nodeTag")}
       ${selectField("文件夹", "dialog.folderId", node.folderId || "", nodeFolderMoveOptions(), "nodeFolder")}
-      ${selectField("节点类型", "dialog.type", node.type, outboundTypes.map((item) => [item.value, item.label]), "nodeType")}
-      ${textField("服务器", "dialog.server", node.server, "example.com", "nodeServer")}
-      ${numberField("端口", "dialog.serverPort", node.serverPort, "nodePort")}
+      ${type !== "tor" ? textField("服务器", "dialog.server", node.server, "example.com", "nodeServer") : ""}
+      ${type !== "tor" ? numberField("端口", "dialog.serverPort", node.serverPort, "nodePort", type === "hysteria2" ? "使用端口跳跃且无固定主端口时可填 0。" : "") : ""}
+      ${caps.network ? selectField("网络 (network)", "dialog.network", node.network || "", [
+        ["", "TCP + UDP（默认）"],
+        ["tcp", "仅 TCP"],
+        ["udp", "仅 UDP"],
+      ], "nodeNetwork") : ""}
       ${selectField("链式上游", "dialog.detour", node.detour || "", chainOutboundOptions(currentNodeId), "nodeDetour")}
       ${selectField("IP 策略", "dialog.domainStrategy", normalizeNodeDomainStrategy(node.domainStrategy), nodeDomainStrategyOptions, "nodeDomainStrategy", "解析节点服务器域名时的 IPv4/IPv6 偏好，写入 outbound domain_resolver.strategy；服务器填 IP 时无影响，设置链式上游后由上游连接而忽略。")}
       ${selectField("域名解析器", "dialog.domainResolver", node.domainResolver || "", [
@@ -4399,68 +5232,88 @@
         ...nodeDomainResolverTags().map((tag) => [tag, tag]),
         ...(node.domainResolver && !nodeDomainResolverTags().includes(node.domainResolver) ? [[node.domainResolver, `${node.domainResolver}（当前不可用）`]] : []),
       ], "nodeDomainResolver", "解析节点服务器域名使用的 DNS server。只需单独设置 IP 策略时保持「跟随」即可，会沿用全局 default_domain_resolver，不改变现有 DNS 防泄露设计。")}
+      <div class="form-section-title full"><span>${escapeHtml(protocolLabel)} 协议参数</span></div>
       ${nodeCredentialFields(node)}
-      ${selectField("传输", "dialog.transportType", node.transportType || "tcp", [
-        ["tcp", "TCP"],
-        ["ws", "WebSocket"],
-        ["grpc", "gRPC"],
-        ["http", "HTTP"],
-      ], "nodeTransport")}
-      ${textField("Path", "dialog.path", node.path || "", "/path", "nodePath")}
-      ${textField("Host / HTTP host", "dialog.host", node.host || "", "可逗号分隔", "nodeHost")}
-      ${textField("gRPC service", "dialog.serviceName", node.serviceName || "", "service", "nodeServiceName")}
-      ${checkboxField("启用 TLS", "dialog.tlsEnabled", Boolean(node.tlsEnabled), "nodeTls")}
-      ${textField("SNI / server_name", "dialog.serverName", node.serverName || "", "默认使用 server", "nodeServerName")}
-      ${checkboxField("TLS insecure", "dialog.tlsInsecure", Boolean(node.tlsInsecure), "nodeTlsInsecure")}
-      ${selectField("uTLS 指纹", "dialog.utlsFingerprint", normalizeUtlsFingerprint(node.utlsFingerprint), utlsFingerprintOptions, "nodeUtls")}
-      ${textField("ALPN", "dialog.alpn", node.alpn || "", "h2,http/1.1", "nodeAlpn")}
-      ${checkboxField("启用 Reality", "dialog.realityEnabled", Boolean(node.realityEnabled), "nodeReality", "VLESS Reality：SNI 填伪装站点域名，需要服务端的 public key，uTLS 指纹为空时自动使用 chrome。")}
-      ${textField("Reality public_key", "dialog.realityPublicKey", node.realityPublicKey || "", "分享链接中的 pbk", "nodeRealityPublicKey")}
-      ${textField("Reality short_id", "dialog.realityShortId", node.realityShortId || "", "分享链接中的 sid，可留空", "nodeRealityShortId")}
-      ${checkboxField("启用 multiplex", "dialog.multiplexEnabled", Boolean(node.multiplexEnabled), "nodeMux")}
-      ${selectField("multiplex 协议", "dialog.multiplexProtocol", node.multiplexProtocol || "smux", [
-        ["smux", "smux"],
-        ["yamux", "yamux"],
-        ["h2mux", "h2mux"],
-      ], "nodeMuxProtocol")}
-      ${numberField("mux 最大连接", "dialog.multiplexMaxConnections", node.multiplexMaxConnections || 4, "nodeMuxMax")}
+      ${transportSection}
+      ${tlsSection}
+      ${multiplexSection}
+      <details class="form-advanced full" id="nodeDialAdvanced"${hasDialOrExtra ? " open" : ""}>
+        <summary>高级拨号（Dial Fields）与透传 JSON</summary>
+        <div class="form-grid">
+          ${textField("连接超时 (connect_timeout)", "dialog.connectTimeout", node.connectTimeout || "", "例如 5s", "nodeConnectTimeout", "设置链式上游后忽略")}
+          ${selectField("UDP 分片 (udp_fragment)", "dialog.udpFragment", node.udpFragment || "", [
+            ["", "默认"],
+            ["true", "开启 (true)"],
+            ["false", "关闭 (false)"],
+          ], "nodeUdpFragment")}
+          ${checkboxField("TCP Fast Open (tcp_fast_open)", "dialog.tcpFastOpen", Boolean(node.tcpFastOpen), "nodeTcpFastOpen")}
+          ${checkboxField("TCP Multi-Path (tcp_multi_path)", "dialog.tcpMultiPath", Boolean(node.tcpMultiPath), "nodeTcpMultiPath")}
+          ${textareaField("高级透传 JSON", "dialog.extraJson", node.extraJson || "", '可选：透传其他 Dial / TLS / 协议扩展 JSON 对象，例如 {"routing_mark":255}', "nodeExtraJson", "从 sing-box JSON 导入的未单独建模字段会自动保留在这里，生成配置时自动合并。")}
+        </div>
+      </details>
     `;
 
-    const typeSelect = document.getElementById("nodeType");
-    typeSelect.addEventListener("change", () => {
-      const nextNode = collectNodeForm(node);
-      nextNode.type = typeSelect.value;
-      if (protocolRequiresTls(nextNode.type)) nextNode.tlsEnabled = true;
-      renderNodeForm(nextNode);
-    });
+    updateNodeFormVisibility();
   }
 
   function nodeCredentialFields(node) {
     if (node.type === "shadowsocks") {
+      const ssMethods = [
+        ["2022-blake3-aes-128-gcm", "2022-blake3-aes-128-gcm"],
+        ["2022-blake3-aes-256-gcm", "2022-blake3-aes-256-gcm"],
+        ["2022-blake3-chacha20-poly1305", "2022-blake3-chacha20-poly1305"],
+        ["aes-128-gcm", "aes-128-gcm"],
+        ["aes-192-gcm", "aes-192-gcm"],
+        ["aes-256-gcm", "aes-256-gcm"],
+        ["chacha20-ietf-poly1305", "chacha20-ietf-poly1305"],
+        ["xchacha20-ietf-poly1305", "xchacha20-ietf-poly1305"],
+        ["none", "none"],
+      ];
+      if (node.method && !ssMethods.some(([v]) => v === node.method)) {
+        ssMethods.push([node.method, node.method]);
+      }
       return `
-        ${selectField("加密方法", "dialog.method", node.method || "2022-blake3-aes-128-gcm", [
-          ["2022-blake3-aes-128-gcm", "2022-blake3-aes-128-gcm"],
-          ["2022-blake3-aes-256-gcm", "2022-blake3-aes-256-gcm"],
-          ["aes-128-gcm", "aes-128-gcm"],
-          ["aes-256-gcm", "aes-256-gcm"],
-          ["chacha20-ietf-poly1305", "chacha20-ietf-poly1305"],
-          ["none", "none"],
-        ], "nodeMethod")}
+        ${selectField("加密方法", "dialog.method", node.method || "2022-blake3-aes-128-gcm", ssMethods, "nodeMethod")}
         ${textField("密码", "dialog.password", node.password || "", "password", "nodePassword")}
+        ${selectField("SIP003 插件 (plugin)", "dialog.plugin", node.plugin || "", [
+          ["", "无"],
+          ["obfs-local", "obfs-local"],
+          ["v2ray-plugin", "v2ray-plugin"],
+          ...(node.plugin && !["obfs-local", "v2ray-plugin"].includes(node.plugin) ? [[node.plugin, node.plugin]] : []),
+        ], "nodePlugin")}
+        ${textField("插件参数 (plugin_opts)", "dialog.pluginOpts", node.pluginOpts || "", "例如 obfs=http;obfs-host=www.bing.com", "nodePluginOpts")}
+        ${checkboxField("UDP over TCP", "dialog.udpOverTcp", Boolean(node.udpOverTcp), "nodeUdpOverTcp", "与 multiplex 互斥")}
+        ${selectField("UoT 协议版本", "dialog.udpOverTcpVersion", String(node.udpOverTcpVersion || ""), [
+          ["", "默认 (v2)"],
+          ["2", "v2"],
+          ["1", "v1（旧服务端兼容）"],
+        ], "nodeUdpOverTcpVersion")}
       `;
     }
 
     if (node.type === "vmess") {
+      const vmessSecurities = [
+        ["auto", "auto"],
+        ["zero", "zero"],
+        ["none", "none"],
+        ["aes-128-gcm", "aes-128-gcm"],
+        ["chacha20-poly1305", "chacha20-poly1305"],
+        ["aes-128-cfb", "aes-128-cfb"],
+      ];
+      if (node.security && !vmessSecurities.some(([v]) => v === node.security)) {
+        vmessSecurities.push([node.security, node.security]);
+      }
       return `
         ${textField("UUID", "dialog.uuid", node.uuid || "", "uuid", "nodeUuid")}
-        ${selectField("security", "dialog.security", node.security || "auto", [
-          ["auto", "auto"],
-          ["zero", "zero"],
-          ["none", "none"],
-          ["aes-128-gcm", "aes-128-gcm"],
-          ["chacha20-poly1305", "chacha20-poly1305"],
-        ], "nodeSecurity")}
+        ${selectField("security", "dialog.security", node.security || "auto", vmessSecurities, "nodeSecurity")}
         ${numberField("alter_id", "dialog.alterId", node.alterId || 0, "nodeAlterId")}
+        ${selectField("packet_encoding", "dialog.packetEncoding", node.packetEncoding ?? "", [
+          ["", "关闭（默认）"],
+          ["xudp", "xudp"],
+          ["packetaddr", "packetaddr"],
+        ], "nodePacketEncoding")}
+        ${checkboxField("global_padding", "dialog.globalPadding", Boolean(node.globalPadding), "nodeGlobalPadding")}
+        ${checkboxField("authenticated_length", "dialog.authenticatedLength", Boolean(node.authenticatedLength), "nodeAuthenticatedLength")}
       `;
     }
 
@@ -4472,7 +5325,7 @@
           ["xtls-rprx-vision", "xtls-rprx-vision"],
           ...(node.flow && node.flow !== "xtls-rprx-vision" ? [[node.flow, node.flow]] : []),
         ], "nodeFlow")}
-        ${selectField("packet_encoding", "dialog.packetEncoding", node.packetEncoding || "xudp", [
+        ${selectField("packet_encoding", "dialog.packetEncoding", node.packetEncoding ?? "xudp", [
           ["xudp", "xudp"],
           ["packetaddr", "packetaddr"],
           ["", "关闭"],
@@ -4489,6 +5342,23 @@
           ["cubic", "cubic"],
           ["new_reno", "new_reno"],
         ], "nodeCongestion")}
+        ${selectField("UDP 转发模式 (udp_relay_mode)", "dialog.udpRelayMode", node.udpRelayMode || "", [
+          ["", "默认 (native)"],
+          ["native", "native"],
+          ["quic", "quic"],
+        ], "nodeUdpRelayMode")}
+        ${checkboxField("UDP over Stream", "dialog.udpOverStream", Boolean(node.udpOverStream), "nodeUdpOverStream", "开启时覆盖 udp_relay_mode")}
+        ${checkboxField("0-RTT 握手 (zero_rtt_handshake)", "dialog.zeroRttHandshake", Boolean(node.zeroRttHandshake), "nodeZeroRtt")}
+        ${textField("心跳间隔 (heartbeat)", "dialog.heartbeat", node.heartbeat || "", "例如 10s", "nodeHeartbeat")}
+      `;
+    }
+
+    if (node.type === "anytls") {
+      return `
+        ${textField("密码", "dialog.password", node.password || "", "password", "nodePassword")}
+        ${textField("空闲检查间隔 (idle_session_check_interval)", "dialog.idleSessionCheckInterval", node.idleSessionCheckInterval || "", "例如 30s", "nodeIdleCheckInterval")}
+        ${textField("空闲超时 (idle_session_timeout)", "dialog.idleSessionTimeout", node.idleSessionTimeout || "", "例如 30s", "nodeIdleSessionTimeout")}
+        ${numberField("最小空闲会话数 (min_idle_session)", "dialog.minIdleSession", node.minIdleSession || 0, "nodeMinIdleSession")}
       `;
     }
 
@@ -4503,10 +5373,139 @@
       `;
     }
 
-    if (node.type === "socks" || node.type === "http") {
+    if (node.type === "socks") {
+      return `
+        ${selectField("SOCKS 版本", "dialog.socksVersion", node.socksVersion || "5", [
+          ["5", "SOCKS5"],
+          ["4a", "SOCKS4a"],
+          ["4", "SOCKS4"],
+        ], "nodeSocksVersion")}
+        ${textField("用户名", "dialog.username", node.username || "", "可选", "nodeUsername")}
+        ${textField("密码", "dialog.password", node.password || "", "可选（SOCKS5）", "nodePassword")}
+        ${checkboxField("UDP over TCP", "dialog.udpOverTcp", Boolean(node.udpOverTcp), "nodeUdpOverTcp")}
+        ${selectField("UoT 协议版本", "dialog.udpOverTcpVersion", String(node.udpOverTcpVersion || ""), [
+          ["", "默认 (v2)"],
+          ["2", "v2"],
+          ["1", "v1（旧服务端兼容）"],
+        ], "nodeUdpOverTcpVersion")}
+      `;
+    }
+
+    if (node.type === "http") {
       return `
         ${textField("用户名", "dialog.username", node.username || "", "可选", "nodeUsername")}
         ${textField("密码", "dialog.password", node.password || "", "可选", "nodePassword")}
+        ${selectField("HTTP 版本 (1.15+)", "dialog.httpVersion", String(node.httpVersion || ""), [
+          ["", "默认"],
+          ["1", "HTTP/1.1"],
+          ["2", "HTTP/2"],
+          ["3", "HTTP/3"],
+        ], "nodeHttpVersion", "仅目标版本设为 1.15.x 时输出")}
+        ${checkboxField("禁止版本回落 (disable_version_fallback，1.15+)", "dialog.httpDisableVersionFallback", Boolean(node.httpDisableVersionFallback), "nodeHttpDisableVersionFallback", "仅 1.15.x 输出：HTTP/2 或 HTTP/3 握手失败时不降级")}
+        ${textField("请求路径 (path)", "dialog.httpPath", node.httpPath || "", "可选（仅 HTTP/1）", "nodeHttpPath")}
+        ${textareaField("自定义请求头 (headers)", "dialog.httpHeaders", node.httpHeaders || "", "每行 Key: Value", "nodeHttpHeaders")}
+      `;
+    }
+
+    if (node.type === "mieru") {
+      return `
+        ${textField("用户名", "dialog.username", node.username || "", "可选", "nodeUsername")}
+        ${textField("密码", "dialog.password", node.password || "", "可选", "nodePassword")}
+      `;
+    }
+
+    if (node.type === "hysteria2") {
+      return `
+        ${textField("密码", "dialog.password", node.password || "", "password", "nodePassword")}
+        ${textField("端口跳跃 (server_ports)", "dialog.serverPorts", node.serverPorts || "", "例如 20000:50000 或 20000-50000", "nodeServerPorts", "多个范围可用逗号分隔；仅使用端口跳跃时上方「端口」可填 0。")}
+        ${textField("跳跃间隔 (hop_interval)", "dialog.hopInterval", node.hopInterval || "", "例如 30s", "nodeHopInterval", "仅启用端口跳跃时生效；填纯数字（如 30）会自动转为 30s。")}
+        ${numberField("上行带宽 (up_mbps)", "dialog.upMbps", node.upMbps || 0, "nodeUpMbps", "0 表示使用 BBR 默认拥塞控制")}
+        ${numberField("下行带宽 (down_mbps)", "dialog.downMbps", node.downMbps || 0, "nodeDownMbps", "0 表示使用 BBR 默认拥塞控制")}
+        ${selectField("BBR 配置 (bbr_profile)", "dialog.bbrProfile", node.bbrProfile || "", [
+          ["", "默认 (standard)"],
+          ["standard", "standard"],
+          ["conservative", "conservative"],
+          ["aggressive", "aggressive"],
+        ], "nodeBbrProfile", "未设置上下行带宽（使用 BBR）时生效（sing-box 1.14+）")}
+        ${selectField("混淆 (obfs)", "dialog.obfsType", normalizeHysteria2ObfsType(node.obfsType), [
+          ["", "无"],
+          ["salamander", "salamander"],
+        ], "nodeObfsType")}
+        ${textField("混淆密码 (obfs.password)", "dialog.obfsPassword", node.obfsPassword || "", "salamander 密码", "nodeObfsPassword")}
+      `;
+    }
+
+    if (node.type === "hysteria") {
+      return `
+        ${textField("认证字符串 (auth_str)", "dialog.password", node.password || "", "auth_str", "nodePassword")}
+        ${textField("二进制认证 Base64 (auth)", "dialog.hysteriaAuth", node.hysteriaAuth || "", "可选，填写时优先于 auth_str", "nodeHysteriaAuth")}
+        ${textField("混淆密码 (obfs)", "dialog.obfsPassword", node.obfsPassword || "", "可选", "nodeObfsPassword")}
+        ${numberField("上行带宽 (up_mbps)", "dialog.upMbps", node.upMbps || 0, "nodeUpMbps")}
+        ${numberField("下行带宽 (down_mbps)", "dialog.downMbps", node.downMbps || 0, "nodeDownMbps")}
+        ${numberField("单流接收窗口 (recv_window_conn)", "dialog.recvWindowConn", node.recvWindowConn || 0, "nodeRecvWindowConn", "0 表示默认")}
+        ${numberField("连接接收窗口 (recv_window)", "dialog.recvWindow", node.recvWindow || 0, "nodeRecvWindow", "0 表示默认")}
+        ${checkboxField("禁用 MTU 探测 (disable_mtu_discovery)", "dialog.disableMtuDiscovery", Boolean(node.disableMtuDiscovery), "nodeDisableMtuDiscovery")}
+      `;
+    }
+
+    if (node.type === "naive") {
+      return `
+        ${textField("用户名", "dialog.username", node.username || "", "username", "nodeUsername")}
+        ${textField("密码", "dialog.password", node.password || "", "password", "nodePassword")}
+        ${numberField("并发连接数 (insecure_concurrency)", "dialog.insecureConcurrency", node.insecureConcurrency || 0, "nodeInsecureConcurrency")}
+        ${checkboxField("UDP over TCP", "dialog.udpOverTcp", Boolean(node.udpOverTcp), "nodeUdpOverTcp")}
+        ${checkboxField("启用 QUIC", "dialog.naiveQuic", Boolean(node.naiveQuic), "nodeNaiveQuic")}
+        ${selectField("QUIC 拥塞控制", "dialog.congestionControl", node.congestionControl || "bbr", [
+          ["bbr", "bbr"],
+          ["bbr2", "bbr2"],
+          ["cubic", "cubic"],
+          ["reno", "reno"],
+        ], "nodeCongestion")}
+        ${textareaField("额外请求头 (extra_headers)", "dialog.httpHeaders", node.httpHeaders || "", "每行 Key: Value", "nodeHttpHeaders")}
+      `;
+    }
+
+    if (node.type === "snell") {
+      return `
+        ${textField("预共享密钥 (psk)", "dialog.psk", node.psk || "", "v6 需 12–255 字节", "nodePsk")}
+        ${selectField("Snell 版本", "dialog.snellVersion", String(Number(node.snellVersion) === 6 ? 6 : 4), [
+          ["4", "v4"],
+          ["6", "v6"],
+        ], "nodeSnellVersion")}
+        ${selectField("流量整形模式 (mode)", "dialog.snellMode", node.snellMode || "", [
+          ["", "默认 (default)"],
+          ["default", "default"],
+          ["unshaped", "unshaped"],
+          ["unsafe-raw", "unsafe-raw"],
+        ], "nodeSnellMode", "Snell v6 专属（sing-box 1.14+）")}
+        ${selectField("混淆模式 (obfs_mode)", "dialog.obfsMode", node.obfsMode || "", [
+          ["", "无"],
+          ["http", "http"],
+          ["tls", "tls"],
+        ], "nodeObfsMode")}
+        ${textField("混淆 Host (obfs_host)", "dialog.obfsHost", node.obfsHost || "", "可选", "nodeObfsHost")}
+      `;
+    }
+
+    if (node.type === "ssh") {
+      return `
+        ${textField("用户名 (user)", "dialog.username", node.username || "", "root", "nodeUsername")}
+        ${textField("密码", "dialog.password", node.password || "", "可选", "nodePassword")}
+        ${textareaField("私钥 (private_key)", "dialog.privateKey", node.privateKey || "", "可选 PEM 私钥", "nodePrivateKey")}
+        ${textField("私钥路径 (private_key_path)", "dialog.privateKeyPath", node.privateKeyPath || "", "可选", "nodePrivateKeyPath")}
+        ${textField("私钥口令 (private_key_passphrase)", "dialog.privateKeyPassphrase", node.privateKeyPassphrase || "", "可选", "nodePrivateKeyPassphrase")}
+        ${textareaField("服务端主机公钥 (host_key)", "dialog.sshHostKey", node.sshHostKey || "", "每行一条，可选", "nodeSshHostKey")}
+        ${textField("主机公钥算法 (host_key_algorithms)", "dialog.sshHostKeyAlgorithms", node.sshHostKeyAlgorithms || "", "例如 ssh-ed25519,rsa-sha2-512", "nodeSshHostKeyAlgorithms")}
+        ${textField("客户端版本标识 (client_version)", "dialog.sshClientVersion", node.sshClientVersion || "", "例如 SSH-2.0-OpenSSH_9.0", "nodeSshClientVersion")}
+      `;
+    }
+
+    if (node.type === "tor") {
+      return `
+        ${textField("Tor 可执行路径 (executable_path)", "dialog.torExecutablePath", node.torExecutablePath || "", "例如 /usr/bin/tor（留空使用内置）", "nodeTorExecutablePath")}
+        ${textField("数据目录 (data_directory)", "dialog.torDataDirectory", node.torDataDirectory || "", "例如 $HOME/.cache/tor", "nodeTorDataDirectory")}
+        ${textField("启动参数 (extra_args)", "dialog.torExtraArgs", node.torExtraArgs || "", "空格或换行分隔，可选", "nodeTorExtraArgs")}
+        ${textareaField("torrc 配置", "dialog.torrc", node.torrc || "", "每行 Key: Value，例如 ClientOnly: 1", "nodeTorrc")}
       `;
     }
 
@@ -4515,7 +5514,8 @@
 
   function saveNodeFromDialog(event) {
     event.preventDefault();
-    const node = collectNodeForm(currentNodeId ? state.nodes.find((item) => item.id === currentNodeId) : createNode());
+    const base = nodeDialogDraft || (currentNodeId ? state.nodes.find((item) => item.id === currentNodeId) : createNode());
+    const node = normalizeNode(collectNodeForm(base));
     node.tag = uniqueTag(node.tag || `${node.type}-${state.nodes.length + 1}`, currentNodeId);
 
     if (currentNodeId) {
@@ -4527,86 +5527,261 @@
       state.nodes.push(node);
     }
 
+    nodeDialogDraft = null;
     els.nodeDialog.close();
     render();
     showToast("节点已保存");
   }
 
   function collectNodeForm(baseNode) {
+    const type = valueOf("nodeType") || baseNode.type || "vless";
+    const caps = nodeProtocolMeta(type);
+    const isHy2 = type === "hysteria2";
+    const isHy1 = type === "hysteria";
+    const serverPorts = isHy2 ? formatHysteria2ServerPorts(valueOf("nodeServerPorts")) : baseNode.serverPorts || "";
+    const rawPort = valueOf("nodePort");
+    const serverPort = type === "tor"
+      ? 0
+      : isHy2 && serverPorts && (rawPort === "0" || rawPort === "")
+        ? 0
+        : Number(rawPort) || defaultManualPortFor(type, caps.tls === "required" ? true : caps.tls === "none" ? false : checkedOf("nodeTls"));
+    const obfsType = isHy2 ? normalizeHysteria2ObfsType(valueOf("nodeObfsType")) : normalizeHysteria2ObfsType(baseNode.obfsType);
+    const hasUuid = type === "vmess" || type === "vless" || type === "tuic";
+    const hasPassword = !["vless", "vmess", "snell", "tor"].includes(type);
+    const hasUsername = ["socks", "http", "mieru", "naive", "ssh"].includes(type);
+    const hasUdpOverTcp = ["shadowsocks", "socks", "naive"].includes(type);
+    const hasUdpOverTcpVersion = type === "shadowsocks" || type === "socks";
+    const rawMuxMax = valueOf("nodeMuxMax");
+    const multiplexMaxConnections = caps.multiplex
+      ? (rawMuxMax === "" ? 0 : Math.max(0, Number(rawMuxMax) || 0))
+      : (baseNode.multiplexMaxConnections ?? 4);
     return {
       ...baseNode,
       tag: valueOf("nodeTag"),
-      type: valueOf("nodeType"),
-      server: valueOf("nodeServer"),
-      serverPort: Number(valueOf("nodePort")) || 443,
+      type,
+      server: type === "tor" ? "" : valueOf("nodeServer"),
+      serverPort,
+      serverPorts,
+      hopInterval: isHy2 ? normalizeHopInterval(valueOf("nodeHopInterval")) : baseNode.hopInterval || "",
+      upMbps: (isHy2 || isHy1) ? Math.max(0, Number(valueOf("nodeUpMbps")) || 0) : baseNode.upMbps || 0,
+      downMbps: (isHy2 || isHy1) ? Math.max(0, Number(valueOf("nodeDownMbps")) || 0) : baseNode.downMbps || 0,
+      bbrProfile: isHy2 ? valueOf("nodeBbrProfile") : baseNode.bbrProfile || "",
+      obfsType,
+      obfsPassword: (isHy2 || isHy1) ? valueOf("nodeObfsPassword") : baseNode.obfsPassword || "",
+      hysteriaAuth: isHy1 ? valueOf("nodeHysteriaAuth") : baseNode.hysteriaAuth || "",
+      recvWindowConn: isHy1 ? Math.max(0, Number(valueOf("nodeRecvWindowConn")) || 0) : baseNode.recvWindowConn || 0,
+      recvWindow: isHy1 ? Math.max(0, Number(valueOf("nodeRecvWindow")) || 0) : baseNode.recvWindow || 0,
+      disableMtuDiscovery: isHy1 ? checkedOf("nodeDisableMtuDiscovery") : Boolean(baseNode.disableMtuDiscovery),
+      network: caps.network ? normalizeNodeNetwork(valueOf("nodeNetwork")) : baseNode.network || "",
       detour: valueOf("nodeDetour"),
       domainStrategy: normalizeNodeDomainStrategy(valueOf("nodeDomainStrategy")),
       domainResolver: valueOf("nodeDomainResolver"),
-      method: valueOf("nodeMethod"),
-      password: valueOf("nodePassword"),
-      uuid: valueOf("nodeUuid"),
-      security: valueOf("nodeSecurity") || "auto",
-      alterId: Number(valueOf("nodeAlterId")) || 0,
-      flow: valueOf("nodeFlow"),
-      packetEncoding: valueOf("nodePacketEncoding") || "xudp",
-      congestionControl: valueOf("nodeCongestion") || "bbr",
-      shadowtlsVersion: normalizeShadowTlsVersion(valueOf("nodeShadowTlsVersion")),
-      username: valueOf("nodeUsername"),
-      transportType: valueOf("nodeTransport") || "tcp",
-      path: valueOf("nodePath"),
-      host: valueOf("nodeHost"),
-      serviceName: valueOf("nodeServiceName"),
-      tlsEnabled: checkedOf("nodeTls"),
-      serverName: valueOf("nodeServerName"),
-      tlsInsecure: checkedOf("nodeTlsInsecure"),
-      utlsFingerprint: normalizeUtlsFingerprint(valueOf("nodeUtls")),
-      alpn: valueOf("nodeAlpn"),
-      realityEnabled: checkedOf("nodeReality"),
-      realityPublicKey: valueOf("nodeRealityPublicKey"),
-      realityShortId: valueOf("nodeRealityShortId"),
-      multiplexEnabled: checkedOf("nodeMux"),
-      multiplexProtocol: valueOf("nodeMuxProtocol") || "smux",
-      multiplexMaxConnections: Number(valueOf("nodeMuxMax")) || 4,
+      connectTimeout: normalizeHopInterval(valueOf("nodeConnectTimeout")),
+      tcpFastOpen: checkedOf("nodeTcpFastOpen"),
+      tcpMultiPath: checkedOf("nodeTcpMultiPath"),
+      udpFragment: valueOf("nodeUdpFragment"),
+      method: type === "shadowsocks" ? valueOf("nodeMethod") : baseNode.method || "2022-blake3-aes-128-gcm",
+      plugin: type === "shadowsocks" ? valueOf("nodePlugin") : baseNode.plugin || "",
+      pluginOpts: type === "shadowsocks" ? valueOf("nodePluginOpts") : baseNode.pluginOpts || "",
+      udpOverTcp: hasUdpOverTcp ? checkedOf("nodeUdpOverTcp") : Boolean(baseNode.udpOverTcp),
+      udpOverTcpVersion: hasUdpOverTcpVersion ? valueOf("nodeUdpOverTcpVersion") : baseNode.udpOverTcpVersion || "",
+      password: hasPassword ? valueOf("nodePassword") : baseNode.password || "",
+      uuid: hasUuid ? valueOf("nodeUuid") : baseNode.uuid || "",
+      security: type === "vmess" ? valueOf("nodeSecurity") || "auto" : baseNode.security || "auto",
+      alterId: type === "vmess" ? Number(valueOf("nodeAlterId")) || 0 : baseNode.alterId || 0,
+      globalPadding: type === "vmess" ? checkedOf("nodeGlobalPadding") : Boolean(baseNode.globalPadding),
+      authenticatedLength: type === "vmess" ? checkedOf("nodeAuthenticatedLength") : Boolean(baseNode.authenticatedLength),
+      flow: type === "vless" ? valueOf("nodeFlow") : baseNode.flow || "",
+      packetEncoding: (type === "vless" || type === "vmess") ? valueOf("nodePacketEncoding") : baseNode.packetEncoding ?? (type === "vless" ? "xudp" : ""),
+      congestionControl: (type === "tuic" || type === "naive") ? valueOf("nodeCongestion") || "bbr" : baseNode.congestionControl || "bbr",
+      udpRelayMode: type === "tuic" ? valueOf("nodeUdpRelayMode") : baseNode.udpRelayMode || "",
+      udpOverStream: type === "tuic" ? checkedOf("nodeUdpOverStream") : Boolean(baseNode.udpOverStream),
+      zeroRttHandshake: type === "tuic" ? checkedOf("nodeZeroRtt") : Boolean(baseNode.zeroRttHandshake),
+      heartbeat: type === "tuic" ? normalizeHopInterval(valueOf("nodeHeartbeat")) : baseNode.heartbeat || "",
+      idleSessionCheckInterval: type === "anytls" ? normalizeHopInterval(valueOf("nodeIdleCheckInterval")) : baseNode.idleSessionCheckInterval || "",
+      idleSessionTimeout: type === "anytls" ? normalizeHopInterval(valueOf("nodeIdleSessionTimeout")) : baseNode.idleSessionTimeout || "",
+      minIdleSession: type === "anytls" ? Math.max(0, Number(valueOf("nodeMinIdleSession")) || 0) : baseNode.minIdleSession || 0,
+      shadowtlsVersion: type === "shadowtls" ? normalizeShadowTlsVersion(valueOf("nodeShadowTlsVersion")) : normalizeShadowTlsVersion(baseNode.shadowtlsVersion),
+      socksVersion: type === "socks" ? (valueOf("nodeSocksVersion") || "5") : baseNode.socksVersion || "5",
+      httpVersion: type === "http" ? valueOf("nodeHttpVersion") : baseNode.httpVersion || "",
+      httpDisableVersionFallback: type === "http" ? checkedOf("nodeHttpDisableVersionFallback") : Boolean(baseNode.httpDisableVersionFallback),
+      httpPath: type === "http" ? valueOf("nodeHttpPath") : baseNode.httpPath || "",
+      httpHeaders: (type === "http" || type === "naive") ? valueOf("nodeHttpHeaders") : baseNode.httpHeaders || "",
+      insecureConcurrency: type === "naive" ? Math.max(0, Number(valueOf("nodeInsecureConcurrency")) || 0) : baseNode.insecureConcurrency || 0,
+      naiveQuic: type === "naive" ? checkedOf("nodeNaiveQuic") : Boolean(baseNode.naiveQuic),
+      psk: type === "snell" ? valueOf("nodePsk") : baseNode.psk || "",
+      snellVersion: type === "snell" ? (Number(valueOf("nodeSnellVersion")) === 6 ? 6 : 4) : (Number(baseNode.snellVersion) === 6 ? 6 : 4),
+      snellMode: type === "snell" ? valueOf("nodeSnellMode") : baseNode.snellMode || "",
+      obfsMode: type === "snell" ? valueOf("nodeObfsMode") : baseNode.obfsMode || "",
+      obfsHost: type === "snell" ? valueOf("nodeObfsHost") : baseNode.obfsHost || "",
+      privateKey: type === "ssh" ? valueOf("nodePrivateKey") : baseNode.privateKey || "",
+      privateKeyPath: type === "ssh" ? valueOf("nodePrivateKeyPath") : baseNode.privateKeyPath || "",
+      privateKeyPassphrase: type === "ssh" ? valueOf("nodePrivateKeyPassphrase") : baseNode.privateKeyPassphrase || "",
+      sshHostKey: type === "ssh" ? valueOf("nodeSshHostKey") : baseNode.sshHostKey || "",
+      sshHostKeyAlgorithms: type === "ssh" ? valueOf("nodeSshHostKeyAlgorithms") : baseNode.sshHostKeyAlgorithms || "",
+      sshClientVersion: type === "ssh" ? valueOf("nodeSshClientVersion") : baseNode.sshClientVersion || "",
+      torExecutablePath: type === "tor" ? valueOf("nodeTorExecutablePath") : baseNode.torExecutablePath || "",
+      torDataDirectory: type === "tor" ? valueOf("nodeTorDataDirectory") : baseNode.torDataDirectory || "",
+      torExtraArgs: type === "tor" ? valueOf("nodeTorExtraArgs") : baseNode.torExtraArgs || "",
+      torrc: type === "tor" ? valueOf("nodeTorrc") : baseNode.torrc || "",
+      username: hasUsername ? valueOf("nodeUsername") : baseNode.username || "",
+      transportType: caps.transport ? normalizeTransportType(valueOf("nodeTransport") || "tcp") : baseNode.transportType || "tcp",
+      path: caps.transport ? valueOf("nodePath") : baseNode.path || "",
+      host: caps.transport ? valueOf("nodeHost") : baseNode.host || "",
+      serviceName: caps.transport ? valueOf("nodeServiceName") : baseNode.serviceName || "",
+      maxEarlyData: caps.transport ? Math.max(0, Number(valueOf("nodeMaxEarlyData")) || 0) : baseNode.maxEarlyData || 0,
+      earlyDataHeaderName: caps.transport ? valueOf("nodeEarlyDataHeaderName") : baseNode.earlyDataHeaderName || "",
+      httpMethod: caps.transport ? valueOf("nodeHttpMethod") : baseNode.httpMethod || "",
+      transportHeaders: caps.transport ? valueOf("nodeTransportHeaders") : baseNode.transportHeaders || "",
+      transportIdleTimeout: caps.transport ? normalizeHopInterval(valueOf("nodeTransportIdleTimeout")) : baseNode.transportIdleTimeout || "",
+      transportPingTimeout: caps.transport ? normalizeHopInterval(valueOf("nodeTransportPingTimeout")) : baseNode.transportPingTimeout || "",
+      grpcPermitWithoutStream: caps.transport ? checkedOf("nodeGrpcPermitWithoutStream") : Boolean(baseNode.grpcPermitWithoutStream),
+      tlsEnabled: caps.tls === "required" ? true : caps.tls === "none" ? false : checkedOf("nodeTls"),
+      serverName: caps.tls !== "none" ? valueOf("nodeServerName") : baseNode.serverName || "",
+      disableSni: caps.tls !== "none" ? checkedOf("nodeDisableSni") : Boolean(baseNode.disableSni),
+      tlsInsecure: caps.tls !== "none" ? checkedOf("nodeTlsInsecure") : Boolean(baseNode.tlsInsecure),
+      tlsMinVersion: caps.tls !== "none" ? valueOf("nodeTlsMinVersion") : baseNode.tlsMinVersion || "",
+      tlsMaxVersion: caps.tls !== "none" ? valueOf("nodeTlsMaxVersion") : baseNode.tlsMaxVersion || "",
+      tlsCertSha256: caps.tls !== "none" ? valueOf("nodeTlsCertSha256") : baseNode.tlsCertSha256 || "",
+      tlsCertificate: caps.tls !== "none" ? valueOf("nodeTlsCertificate") : baseNode.tlsCertificate || "",
+      utlsFingerprint: caps.utls ? normalizeUtlsFingerprint(valueOf("nodeUtls")) : baseNode.utlsFingerprint || "",
+      alpn: caps.tls !== "none" ? valueOf("nodeAlpn") : baseNode.alpn || "",
+      tlsFragment: caps.tls !== "none" ? checkedOf("nodeTlsFragment") : Boolean(baseNode.tlsFragment),
+      tlsRecordFragment: caps.tls !== "none" ? checkedOf("nodeTlsRecordFragment") : Boolean(baseNode.tlsRecordFragment),
+      echEnabled: caps.tls !== "none" ? checkedOf("nodeEch") : Boolean(baseNode.echEnabled),
+      echConfig: caps.tls !== "none" ? valueOf("nodeEchConfig") : baseNode.echConfig || "",
+      echQueryServerName: caps.tls !== "none" ? valueOf("nodeEchQueryServerName") : baseNode.echQueryServerName || "",
+      realityEnabled: caps.reality ? checkedOf("nodeReality") : Boolean(baseNode.realityEnabled),
+      realityPublicKey: caps.reality ? valueOf("nodeRealityPublicKey") : baseNode.realityPublicKey || "",
+      realityShortId: caps.reality ? valueOf("nodeRealityShortId") : baseNode.realityShortId || "",
+      multiplexEnabled: caps.multiplex ? checkedOf("nodeMux") : Boolean(baseNode.multiplexEnabled),
+      multiplexProtocol: caps.multiplex ? valueOf("nodeMuxProtocol") || "smux" : baseNode.multiplexProtocol || "smux",
+      multiplexMaxConnections,
+      multiplexMinStreams: caps.multiplex ? Math.max(0, Number(valueOf("nodeMuxMinStreams")) || 0) : baseNode.multiplexMinStreams || 0,
+      multiplexMaxStreams: caps.multiplex ? Math.max(0, Number(valueOf("nodeMuxMaxStreams")) || 0) : baseNode.multiplexMaxStreams || 0,
+      multiplexPadding: caps.multiplex ? checkedOf("nodeMuxPadding") : Boolean(baseNode.multiplexPadding),
+      multiplexBrutalEnabled: caps.multiplex ? checkedOf("nodeMuxBrutal") : Boolean(baseNode.multiplexBrutalEnabled),
+      multiplexBrutalUpMbps: caps.multiplex ? Math.max(0, Number(valueOf("nodeMuxBrutalUp")) || 0) : baseNode.multiplexBrutalUpMbps || 0,
+      multiplexBrutalDownMbps: caps.multiplex ? Math.max(0, Number(valueOf("nodeMuxBrutalDown")) || 0) : baseNode.multiplexBrutalDownMbps || 0,
+      extraJson: valueOf("nodeExtraJson"),
       folderId: valueOf("nodeFolder"),
       source: baseNode.source || "manual",
     };
   }
 
   function createNode(overrides = {}) {
+    const type = overrides.type || "vless";
+    const caps = nodeProtocolMeta(type);
+    const defaultTls = overrides.tlsEnabled !== undefined ? Boolean(overrides.tlsEnabled) : caps.tls !== "none" && type !== "http";
     return {
       id: uid("node"),
       tag: uniqueTag(overrides.tag || `节点-${state.nodes.length + 1}`),
-      type: "vless",
+      type,
       server: "",
-      serverPort: 443,
+      serverPort: defaultManualPortFor(type, defaultTls),
+      serverPorts: "",
+      hopInterval: "",
+      upMbps: 0,
+      downMbps: 0,
+      bbrProfile: "",
+      obfsType: "",
+      obfsPassword: "",
+      hysteriaAuth: "",
+      recvWindowConn: 0,
+      recvWindow: 0,
+      disableMtuDiscovery: false,
+      network: "",
       detour: "",
       domainStrategy: "",
       domainResolver: "",
+      connectTimeout: "",
+      tcpFastOpen: false,
+      tcpMultiPath: false,
+      udpFragment: "",
       uuid: "",
       password: "",
       method: "2022-blake3-aes-128-gcm",
+      plugin: "",
+      pluginOpts: "",
+      udpOverTcp: false,
+      udpOverTcpVersion: "",
       security: "auto",
       alterId: 0,
+      globalPadding: false,
+      authenticatedLength: false,
       flow: "",
-      packetEncoding: "xudp",
+      packetEncoding: type === "vless" ? "xudp" : "",
       congestionControl: "bbr",
+      udpRelayMode: "",
+      udpOverStream: false,
+      zeroRttHandshake: false,
+      heartbeat: "",
+      idleSessionCheckInterval: "",
+      idleSessionTimeout: "",
+      minIdleSession: 0,
       shadowtlsVersion: 3,
+      socksVersion: "5",
+      httpVersion: "",
+      httpDisableVersionFallback: false,
+      httpPath: "",
+      httpHeaders: "",
+      insecureConcurrency: 0,
+      naiveQuic: false,
+      psk: "",
+      snellVersion: 4,
+      snellMode: "",
+      obfsMode: "",
+      obfsHost: "",
+      privateKey: "",
+      privateKeyPath: "",
+      privateKeyPassphrase: "",
+      sshHostKey: "",
+      sshHostKeyAlgorithms: "",
+      sshClientVersion: "",
+      torExecutablePath: "",
+      torDataDirectory: "",
+      torExtraArgs: "",
+      torrc: "",
       username: "",
       transportType: "tcp",
       path: "",
       host: "",
       serviceName: "",
-      tlsEnabled: true,
+      maxEarlyData: 0,
+      earlyDataHeaderName: "",
+      httpMethod: "",
+      transportHeaders: "",
+      transportIdleTimeout: "",
+      transportPingTimeout: "",
+      grpcPermitWithoutStream: false,
+      tlsEnabled: defaultTls,
       serverName: "",
+      disableSni: false,
       tlsInsecure: false,
-      utlsFingerprint: "chrome",
+      tlsMinVersion: "",
+      tlsMaxVersion: "",
+      tlsCertSha256: "",
+      tlsCertificate: "",
+      utlsFingerprint: caps.utls && !overrides.source ? "chrome" : "",
       alpn: "",
+      tlsFragment: false,
+      tlsRecordFragment: false,
+      echEnabled: false,
+      echConfig: "",
+      echQueryServerName: "",
       realityEnabled: false,
       realityPublicKey: "",
       realityShortId: "",
       multiplexEnabled: false,
       multiplexProtocol: "smux",
       multiplexMaxConnections: 4,
+      multiplexMinStreams: 0,
+      multiplexMaxStreams: 0,
+      multiplexPadding: false,
+      multiplexBrutalEnabled: false,
+      multiplexBrutalUpMbps: 0,
+      multiplexBrutalDownMbps: 0,
+      extraJson: "",
       source: "manual",
       folderId: defaultNodeFolderId(),
       ...overrides,
@@ -5088,14 +6263,19 @@
     if (!trimmed) return { nodes, ruleSets };
 
     const maybeJson = tryParseJson(trimmed);
-    if (maybeJson) {
-      if (Array.isArray(maybeJson.outbounds)) {
-        for (const outbound of maybeJson.outbounds) {
-          const node = outboundToNode(outbound);
-          if (node) nodes.push(node);
-        }
+    if (maybeJson && typeof maybeJson === "object") {
+      const outboundCandidates = Array.isArray(maybeJson)
+        ? maybeJson
+        : Array.isArray(maybeJson.outbounds)
+          ? maybeJson.outbounds
+          : maybeJson.type
+            ? [maybeJson]
+            : [];
+      for (const outbound of outboundCandidates) {
+        const node = outboundToNode(outbound);
+        if (node) nodes.push(node);
       }
-      if (maybeJson.route && Array.isArray(maybeJson.route.rule_set)) {
+      if (!Array.isArray(maybeJson) && maybeJson.route && Array.isArray(maybeJson.route.rule_set)) {
         for (const ruleSet of maybeJson.route.rule_set) {
           if (ruleSet.tag) {
             ruleSets.push({
@@ -5112,7 +6292,9 @@
           }
         }
       }
-      return { nodes, ruleSets };
+      if (nodes.length || ruleSets.length || Array.isArray(maybeJson.outbounds)) {
+        return { nodes, ruleSets };
+      }
     }
 
     const decoded = decodeSubscriptionText(trimmed);
@@ -5123,13 +6305,14 @@
     }
 
     const lines = decoded
-      .split(/\r?\n|\s+(?=(?:ss|vmess|vless|trojan|hysteria2|hy2|tuic|anytls|socks|http):\/\/)/)
+      .split(/\r?\n|\s+(?=(?:ss|vmess|vless|trojan|hysteria2|hy2|hysteria|hy|tuic|anytls|shadowtls|socks5|socks4a|socks4|socks|https|http|naive\+https|naive\+quic|ssh):\/\/)/i)
       .map((line) => line.trim())
       .filter(Boolean);
 
     for (const line of lines) {
-      const node = parseShareLink(line, source);
-      if (node) nodes.push(node);
+      const parsedLink = parseShareLink(line, source);
+      if (Array.isArray(parsedLink)) nodes.push(...parsedLink.filter(Boolean));
+      else if (parsedLink) nodes.push(parsedLink);
     }
 
     return { nodes, ruleSets };
@@ -5184,11 +6367,15 @@
       password: valueToText(pick(opts, ["password"])),
       shadowtlsVersion: normalizeShadowTlsVersion(pick(opts, ["version"]) || 2),
       tlsEnabled: true,
-      serverName: valueToText(pick(opts, ["host"])),
-      utlsFingerprint: entry.node.utlsFingerprint,
+      serverName: valueToText(pick(opts, ["host", "sni", "servername"])),
+      tlsInsecure: toBoolean(pick(opts, ["skip-cert-verify"]) ?? pick(proxy, ["skip-cert-verify", "skipCertVerify"])),
+      alpn: arrayToText(pick(opts, ["alpn"]) ?? pick(proxy, ["alpn"])),
+      utlsFingerprint: normalizeUtlsFingerprint(valueToText(pick(opts, ["client-fingerprint", "fingerprint"])) || entry.node.utlsFingerprint),
       source: entry.node.source,
     });
     entry.node.detour = name;
+    entry.node.plugin = "";
+    entry.node.pluginOpts = "";
     entry.node.utlsFingerprint = "";
     return [entry, { name, node: shadowTls }];
   }
@@ -5243,7 +6430,7 @@
 
   function parseYamlObjectLines(lines, listIndent) {
     const root = {};
-    const stack = [{ indent: listIndent, value: root }];
+    const stack = [{ indent: listIndent, value: root, owner: null, key: "" }];
 
     for (const raw of lines) {
       const itemMatch = /^(\s*)-\s*(.*)$/.exec(raw);
@@ -5257,7 +6444,22 @@
       }
 
       const keyValue = splitYamlKeyValue(content);
-      if (!keyValue) continue;
+      if (!keyValue) {
+        if (itemMatch) {
+          while (stack.length > 1 && indent <= stack[stack.length - 1].indent) {
+            stack.pop();
+          }
+          const top = stack[stack.length - 1];
+          if (top.owner && !Array.isArray(top.value) && Object.keys(top.value).length === 0) {
+            top.value = [];
+            top.owner[top.key] = top.value;
+          }
+          if (Array.isArray(top.value)) {
+            top.value.push(parseYamlValue(content));
+          }
+        }
+        continue;
+      }
 
       while (stack.length > 1 && indent <= stack[stack.length - 1].indent) {
         stack.pop();
@@ -5267,7 +6469,7 @@
       const key = unquoteYaml(keyValue.key);
       if (!keyValue.value) {
         parent[key] = {};
-        stack.push({ indent, value: parent[key] });
+        stack.push({ indent, value: parent[key], owner: parent, key });
       } else {
         parent[key] = parseYamlValue(keyValue.value);
       }
@@ -5400,37 +6602,118 @@
     return line.match(/^\s*/)[0].length;
   }
 
+  function serializeMihomoSsPluginOpts(plugin, opts) {
+    if (!opts) return "";
+    if (typeof opts === "string") return opts;
+    if (typeof opts !== "object" || Array.isArray(opts)) return "";
+    const parts = [];
+    if (plugin === "obfs-local") {
+      if (opts.mode) parts.push(`obfs=${opts.mode}`);
+      if (opts.host) parts.push(`obfs-host=${opts.host}`);
+      for (const [k, v] of Object.entries(opts)) {
+        if (["mode", "host"].includes(k) || v === undefined || v === null || v === "") continue;
+        parts.push(`${k}=${v}`);
+      }
+      return parts.join(";");
+    }
+    for (const [k, v] of Object.entries(opts)) {
+      if (v === undefined || v === null || v === "" || v === false) continue;
+      if (v === true) parts.push(k);
+      else if (typeof v === "object") continue;
+      else parts.push(`${k}=${v}`);
+    }
+    return parts.join(";");
+  }
+
+  function normalizeMihomoHeartbeat(value) {
+    if (value === undefined || value === null || value === "") return "";
+    if (typeof value === "number" || /^\d+$/.test(String(value).trim())) {
+      const ms = Number(value);
+      if (ms <= 0) return "";
+      return ms >= 1000 && ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
+    }
+    return normalizeHopInterval(value);
+  }
+
   function mihomoProxyToNode(proxy, source) {
-    const type = normalizeMihomoProxyType(pick(proxy, ["type"]));
+    const rawType = String(pick(proxy, ["type"]) || "").trim().toLowerCase();
+    const type = normalizeMihomoProxyType(rawType);
     if (!type) return null;
 
-    const network = normalizeTransportType(valueToText(pick(proxy, ["network", "net", "ws-opts.type"])) || "tcp");
     const wsOpts = pickObject(proxy, ["ws-opts", "wsOpts"]);
     const grpcOpts = pickObject(proxy, ["grpc-opts", "grpcOpts"]);
-    const httpOpts = pickObject(proxy, ["http-opts", "h2-opts", "httpOpts"]);
+    const httpOpts = pickObject(proxy, ["http-opts", "h2-opts", "httpOpts", "h2Opts"]);
     const realityOpts = pickObject(proxy, ["reality-opts", "realityOpts"]);
+    const echOpts = pickObject(proxy, ["ech-opts", "echOpts"]);
+    const smuxOpts = pickObject(proxy, ["smux"]);
+    const brutalOpts = pickObject(smuxOpts, ["brutal-opts", "brutalOpts"]);
     const wsHeaders = pickObject(wsOpts, ["headers"]);
     const httpHeaders = pickObject(httpOpts, ["headers"]);
+    const rawNetwork = valueToText(pick(proxy, ["network", "net", "ws-opts.type"])) || "tcp";
+    const isHttpUpgrade = rawNetwork.toLowerCase() === "httpupgrade" || toBoolean(pick(wsOpts, ["v2ray-http-upgrade", "v2rayHttpUpgrade"]));
+    const network = isHttpUpgrade ? "httpupgrade" : normalizeTransportType(rawNetwork);
     const tlsEnabled = toBoolean(pick(proxy, ["tls"])) || Object.keys(realityOpts).length > 0 || protocolRequiresTls(type);
     const server = valueToText(pick(proxy, ["server", "address"]));
-    const port = Number(pick(proxy, ["port", "server-port", "server_port"])) || defaultMihomoPort(type, tlsEnabled);
+    const rawPort = pick(proxy, ["port", "server-port", "server_port"]);
+    const rawServerPorts = type === "hysteria2" ? pick(proxy, ["ports", "server-ports", "server_ports", "serverPorts", "mport"]) : undefined;
+    const serverPorts = type === "hysteria2" ? formatHysteria2ServerPorts(rawServerPorts) : "";
+    const port = type === "tor"
+      ? 0
+      : rawPort !== undefined
+        ? Number(rawPort) || defaultMihomoPort(type, tlsEnabled)
+        : serverPorts
+          ? 0
+          : defaultMihomoPort(type, tlsEnabled);
+
+    const rawHttpPath = pick(httpOpts, ["path"]);
+    const httpOptPath = Array.isArray(rawHttpPath) ? valueToText(rawHttpPath[0]) : valueToText(rawHttpPath);
+    const rawWsPath = valueToText(pick(wsOpts, ["path"]));
+    const wsEd = network === "ws" ? extractWsEarlyData(rawWsPath) : { path: rawWsPath, maxEarlyData: 0, earlyDataHeaderName: "" };
+    const wsMaxEarlyData = Number(pick(wsOpts, ["max-early-data", "maxEarlyData"])) || wsEd.maxEarlyData || 0;
+    const wsEarlyHeader = valueToText(pick(wsOpts, ["early-data-header-name", "earlyDataHeaderName"])) || wsEd.earlyDataHeaderName || "";
+    const transportHeaderSource = network === "http" ? httpHeaders : wsHeaders;
+    const caps = nodeProtocolMeta(type);
+    const udpFlag = proxy.udp;
+    const nodeNetwork = udpFlag === false ? "tcp" : normalizeNodeNetwork(pick(proxy, ["network-type"]));
+    const utlsRaw = normalizeUtlsFingerprint(valueToText(pick(proxy, ["client-fingerprint", "fingerprint"])));
+    // Keep client-fingerprint on ss temporarily so mihomoShadowTlsEntries can copy it onto the shadowtls half.
+    const preserveStlsFp = type === "shadowsocks" && valueToText(pick(proxy, ["plugin"])).toLowerCase() === "shadow-tls";
 
     const node = createNode({
       tag: valueToText(pick(proxy, ["name", "tag"])) || `${labelFor(outboundTypes, type)}-${server || "node"}`,
       type,
       server,
       serverPort: port,
+      serverPorts,
+      network: caps.network ? nodeNetwork : "",
       detour: valueToText(pick(proxy, ["dialer-proxy", "dialerProxy", "detour"])),
       domainStrategy: mihomoIpVersionStrategies[valueToText(pick(proxy, ["ip-version", "ipVersion"])).toLowerCase()] || "",
       tlsEnabled,
       serverName: valueToText(pick(proxy, ["servername", "sni", "server-name"])) || valueToText(pick(realityOpts, ["server-name", "serverName"])),
+      disableSni: toBoolean(pick(proxy, ["disable-sni", "disableSni"])),
       tlsInsecure: toBoolean(pick(proxy, ["skip-cert-verify", "skipCertVerify", "allow-insecure"])),
-      utlsFingerprint: normalizeUtlsFingerprint(valueToText(pick(proxy, ["client-fingerprint", "fingerprint"]))),
+      utlsFingerprint: (caps.utls || preserveStlsFp) ? utlsRaw : "",
       alpn: arrayToText(pick(proxy, ["alpn"])),
+      echEnabled: toBoolean(pick(echOpts, ["enable", "enabled"])),
+      echConfig: Array.isArray(pick(echOpts, ["config"])) ? pick(echOpts, ["config"]).join("\n") : valueToText(pick(echOpts, ["config"])),
+      echQueryServerName: valueToText(pick(echOpts, ["query-server-name", "queryServerName"])),
       transportType: network,
-      path: valueToText(pick(wsOpts, ["path"])) || valueToText(pick(httpOpts, ["path"])),
+      path: (network === "ws" ? wsEd.path : rawWsPath) || httpOptPath,
       host: valueToText(pick(proxy, ["host"])) || valueToText(pick(wsHeaders, ["Host", "host"])) || arrayToText(pick(httpOpts, ["host"])) || valueToText(pick(httpHeaders, ["Host", "host"])),
       serviceName: valueToText(pick(grpcOpts, ["grpc-service-name", "service-name", "serviceName"])),
+      maxEarlyData: wsMaxEarlyData,
+      earlyDataHeaderName: wsEarlyHeader,
+      httpMethod: valueToText(pick(httpOpts, ["method"])),
+      transportHeaders: formatHeadersObject(transportHeaderSource, network === "ws" || network === "http"),
+      multiplexEnabled: caps.multiplex && toBoolean(pick(smuxOpts, ["enabled"])),
+      multiplexProtocol: valueToText(pick(smuxOpts, ["protocol"])) || "smux",
+      multiplexMaxConnections: Number(pick(smuxOpts, ["max-connections", "maxConnections"])) || 4,
+      multiplexMinStreams: Number(pick(smuxOpts, ["min-streams", "minStreams"])) || 0,
+      multiplexMaxStreams: Number(pick(smuxOpts, ["max-streams", "maxStreams"])) || 0,
+      multiplexPadding: toBoolean(pick(smuxOpts, ["padding"])),
+      multiplexBrutalEnabled: toBoolean(pick(brutalOpts, ["enabled"])),
+      multiplexBrutalUpMbps: parseMbps(pick(brutalOpts, ["up", "up-mbps", "up_mbps"])),
+      multiplexBrutalDownMbps: parseMbps(pick(brutalOpts, ["down", "down-mbps", "down_mbps"])),
       source: source || "mihomo yaml",
       realityEnabled: Object.keys(realityOpts).length > 0,
       realityPublicKey: valueToText(pick(realityOpts, ["public-key", "publicKey"])),
@@ -5441,15 +6724,48 @@
       node.method = valueToText(pick(proxy, ["cipher", "method"])) || "aes-128-gcm";
       node.password = valueToText(pick(proxy, ["password"]));
       node.tlsEnabled = false;
+      node.udpOverTcp = toBoolean(pick(proxy, ["udp-over-tcp", "udpOverTcp"]));
+      const rawPlugin = valueToText(pick(proxy, ["plugin"])).toLowerCase();
+      if (rawPlugin === "obfs" || rawPlugin === "obfs-local" || rawPlugin === "simple-obfs") {
+        node.plugin = "obfs-local";
+        node.pluginOpts = serializeMihomoSsPluginOpts("obfs-local", pick(proxy, ["plugin-opts", "pluginOpts"]));
+      } else if (rawPlugin === "v2ray-plugin") {
+        node.plugin = "v2ray-plugin";
+        node.pluginOpts = serializeMihomoSsPluginOpts("v2ray-plugin", pick(proxy, ["plugin-opts", "pluginOpts"]));
+      }
     } else if (type === "vmess") {
       node.uuid = valueToText(pick(proxy, ["uuid"]));
       node.security = valueToText(pick(proxy, ["cipher", "security"])) || "auto";
       node.alterId = Number(pick(proxy, ["alterId", "alter-id", "alter_id"])) || 0;
+      node.globalPadding = toBoolean(pick(proxy, ["global-padding", "globalPadding"]));
+      node.authenticatedLength = toBoolean(pick(proxy, ["authenticated-length", "authenticatedLength"]));
+      node.packetEncoding = valueToText(pick(proxy, ["packet-encoding", "packetEncoding"]));
     } else if (type === "vless") {
       node.uuid = valueToText(pick(proxy, ["uuid"]));
       node.flow = normalizeVlessFlow(valueToText(pick(proxy, ["flow"])));
-      node.packetEncoding = valueToText(pick(proxy, ["packet-encoding", "packetEncoding"])) || "xudp";
+      const pe = pick(proxy, ["packet-encoding", "packetEncoding"]);
+      node.packetEncoding = pe !== undefined ? valueToText(pe) : "xudp";
     } else if (type === "trojan" || type === "hysteria2" || type === "anytls") {
+      node.password = valueToText(pick(proxy, ["password", "auth-str", "auth_str"]));
+      if (type === "hysteria2") {
+        node.hopInterval = normalizeHopInterval(pick(proxy, ["hop-interval", "hop_interval", "hopInterval"]));
+        node.upMbps = parseMbps(pick(proxy, ["up", "up-mbps", "up_mbps"]));
+        node.downMbps = parseMbps(pick(proxy, ["down", "down-mbps", "down_mbps"]));
+        const rawObfs = pick(proxy, ["obfs"]);
+        const obfsObj = rawObfs && typeof rawObfs === "object" && !Array.isArray(rawObfs) ? rawObfs : null;
+        const obfsTypeRaw = obfsObj ? pick(obfsObj, ["type"]) : rawObfs;
+        const obfsPassword = valueToText(
+          (obfsObj ? pick(obfsObj, ["password"]) : undefined) ?? pick(proxy, ["obfs-password", "obfs_password", "obfsPassword"])
+        );
+        node.obfsType = normalizeHysteria2ObfsType(obfsTypeRaw) || (!obfsTypeRaw && obfsPassword ? "salamander" : "");
+        node.obfsPassword = node.obfsType ? obfsPassword : "";
+      } else if (type === "anytls") {
+        node.idleSessionCheckInterval = normalizeHopInterval(pick(proxy, ["idle-session-check-interval", "idle_session_check_interval"]));
+        node.idleSessionTimeout = normalizeHopInterval(pick(proxy, ["idle-session-timeout", "idle_session_timeout"]));
+        node.minIdleSession = Math.max(0, Number(pick(proxy, ["min-idle-session", "min_idle_session"])) || 0);
+      }
+    } else if (type === "shadowtls") {
+      node.shadowtlsVersion = normalizeShadowTlsVersion(pick(proxy, ["version"]) || 3);
       node.password = valueToText(pick(proxy, ["password"]));
     } else if (type === "mieru") {
       node.username = valueToText(pick(proxy, ["username", "user"]));
@@ -5458,12 +6774,45 @@
       node.uuid = valueToText(pick(proxy, ["uuid"]));
       node.password = valueToText(pick(proxy, ["password"]));
       node.congestionControl = valueToText(pick(proxy, ["congestion-controller", "congestion-control", "congestionControl"])) || "bbr";
-    } else if (type === "socks" || type === "http") {
+      node.udpRelayMode = valueToText(pick(proxy, ["udp-relay-mode", "udp_relay_mode", "udpRelayMode"]));
+      node.udpOverStream = toBoolean(pick(proxy, ["udp-over-stream", "udp_over_stream"]));
+      node.zeroRttHandshake = toBoolean(pick(proxy, ["reduce-rtt", "zero-rtt-handshake", "zero_rtt_handshake"]));
+      node.heartbeat = normalizeMihomoHeartbeat(pick(proxy, ["heartbeat-interval", "heartbeat"]));
+    } else if (type === "socks") {
+      node.socksVersion = rawType === "socks4a" ? "4a" : rawType === "socks4" ? "4" : valueToText(pick(proxy, ["version"])) || "5";
       node.username = valueToText(pick(proxy, ["username", "user"]));
       node.password = valueToText(pick(proxy, ["password", "pass"]));
+      node.udpOverTcp = toBoolean(pick(proxy, ["udp-over-tcp", "udpOverTcp"]));
+    } else if (type === "http") {
+      node.username = valueToText(pick(proxy, ["username", "user"]));
+      node.password = valueToText(pick(proxy, ["password", "pass"]));
+      node.httpPath = valueToText(pick(proxy, ["path"]));
+      node.httpHeaders = formatHeadersObject(pickObject(proxy, ["headers"]));
+    } else if (type === "hysteria") {
+      node.password = valueToText(pick(proxy, ["auth-str", "auth_str", "password"]));
+      node.obfsPassword = valueToText(pick(proxy, ["obfs"]));
+      node.upMbps = parseMbps(pick(proxy, ["up", "up-mbps", "up_mbps"]));
+      node.downMbps = parseMbps(pick(proxy, ["down", "down-mbps", "down_mbps"]));
+    } else if (type === "naive") {
+      node.username = valueToText(pick(proxy, ["username", "user"]));
+      node.password = valueToText(pick(proxy, ["password", "pass"]));
+      node.naiveQuic = toBoolean(pick(proxy, ["quic"]));
+      node.udpOverTcp = toBoolean(pick(proxy, ["udp-over-tcp", "udpOverTcp"]));
+      node.httpHeaders = formatHeadersObject(pickObject(proxy, ["headers", "extra-headers"]));
+    } else if (type === "snell") {
+      node.psk = valueToText(pick(proxy, ["psk", "password"]));
+      node.snellVersion = Number(pick(proxy, ["version"])) === 6 ? 6 : 4;
+      const obfsOpts = pickObject(proxy, ["obfs-opts", "obfsOpts"]);
+      node.obfsMode = valueToText(pick(obfsOpts, ["mode"]));
+      node.obfsHost = valueToText(pick(obfsOpts, ["host"]));
+    } else if (type === "ssh") {
+      node.username = valueToText(pick(proxy, ["username", "user"]));
+      node.password = valueToText(pick(proxy, ["password", "pass"]));
+      node.privateKey = valueToText(pick(proxy, ["private-key", "private_key"]));
+      node.privateKeyPassphrase = valueToText(pick(proxy, ["private-key-passphrase", "private_key_passphrase"]));
     }
 
-    return node.server ? node : null;
+    return (type === "tor" || node.server) ? node : null;
   }
 
   function normalizeMihomoProxyType(type) {
@@ -5476,11 +6825,21 @@
       trojan: "trojan",
       hysteria2: "hysteria2",
       hy2: "hysteria2",
+      hysteria: "hysteria",
+      hy: "hysteria",
       tuic: "tuic",
       socks: "socks",
       socks5: "socks",
+      socks4: "socks",
+      socks4a: "socks",
       http: "http",
       anytls: "anytls",
+      shadowtls: "shadowtls",
+      "shadow-tls": "shadowtls",
+      naive: "naive",
+      snell: "snell",
+      ssh: "ssh",
+      tor: "tor",
       mieru: "mieru",
     };
     return map[value] || "";
@@ -5535,32 +6894,61 @@
     if (/^vmess:\/\//i.test(value)) return parseVmessUrl(value, source);
     if (/^vless:\/\//i.test(value)) return parseStandardUrl(value, "vless", source);
     if (/^trojan:\/\//i.test(value)) return parseStandardUrl(value, "trojan", source);
-    if (/^(hysteria2|hy2):\/\//i.test(value)) return parseStandardUrl(value.replace(/^hy2:\/\//i, "hysteria2://"), "hysteria2", source);
+    if (/^(hysteria2|hy2):\/\//i.test(value)) return parseHysteria2Url(value, source);
+    if (/^(hysteria|hy):\/\//i.test(value)) return parseHysteriaV1Url(value, source);
     if (/^anytls:\/\//i.test(value)) return parseStandardUrl(value, "anytls", source);
     if (/^tuic:\/\//i.test(value)) return parseTuicUrl(value, source);
-    if (/^(socks|socks5):\/\//i.test(value)) return parseStandardUrl(value.replace(/^socks5:\/\//i, "socks://"), "socks", source);
+    if (/^shadowtls:\/\//i.test(value)) return parseShadowTlsUrl(value, source);
+    if (/^naive\+(https|quic):\/\//i.test(value)) return parseNaiveUrl(value, source);
+    if (/^ssh:\/\//i.test(value)) return parseSshUrl(value, source);
+    if (/^socks4a:\/\//i.test(value)) return parseStandardUrl(value.replace(/^socks4a:\/\//i, "socks://"), "socks", source, { socksVersion: "4a" });
+    if (/^socks4:\/\//i.test(value)) return parseStandardUrl(value.replace(/^socks4:\/\//i, "socks://"), "socks", source, { socksVersion: "4" });
+    if (/^(socks|socks5):\/\//i.test(value)) return parseStandardUrl(value.replace(/^socks5:\/\//i, "socks://"), "socks", source, { socksVersion: "5" });
+    if (/^https:\/\//i.test(value)) return parseStandardUrl(value, "http", source, { forceTls: true });
     if (/^http:\/\//i.test(value)) return parseStandardUrl(value, "http", source);
     return null;
+  }
+
+  function parseSip003PluginParam(rawPlugin) {
+    const text = String(rawPlugin || "").trim();
+    if (!text) return { name: "", opts: "", map: {} };
+    const semiIdx = text.indexOf(";");
+    const name = (semiIdx >= 0 ? text.slice(0, semiIdx) : text).trim().toLowerCase();
+    const opts = semiIdx >= 0 ? text.slice(semiIdx + 1).trim() : "";
+    const map = {};
+    if (opts) {
+      for (const token of opts.split(";")) {
+        const eqIdx = token.indexOf("=");
+        if (eqIdx > 0) map[token.slice(0, eqIdx).trim()] = token.slice(eqIdx + 1).trim();
+        else if (token.trim()) map[token.trim()] = "true";
+      }
+    }
+    return { name, opts, map };
   }
 
   function parseShadowsocksUrl(link, source) {
     try {
       const withoutScheme = link.replace(/^ss:\/\//i, "");
-      const [bodyWithQuery, hash = ""] = withoutScheme.split("#");
-      const tag = decodeURIComponent(hash || "Shadowsocks");
-      const [body] = bodyWithQuery.split("?");
+      const hashIdx = withoutScheme.indexOf("#");
+      const bodyWithQuery = hashIdx >= 0 ? withoutScheme.slice(0, hashIdx) : withoutScheme;
+      const hash = hashIdx >= 0 ? withoutScheme.slice(hashIdx + 1) : "";
+      const tag = safeDecodeURIComponent(hash || "Shadowsocks") || "Shadowsocks";
+      const qIdx = bodyWithQuery.indexOf("?");
+      const body = qIdx >= 0 ? bodyWithQuery.slice(0, qIdx) : bodyWithQuery;
+      const queryStr = qIdx >= 0 ? bodyWithQuery.slice(qIdx + 1) : "";
+      const params = new URLSearchParams(queryStr);
       let userInfo = "";
       let hostPort = "";
 
       if (body.includes("@")) {
         const atIndex = body.lastIndexOf("@");
         userInfo = body.slice(0, atIndex);
-        hostPort = body.slice(atIndex + 1);
+        hostPort = body.slice(atIndex + 1).replace(/\/$/, "");
         if (!userInfo.includes(":")) {
           userInfo = safeAtob(userInfo) || userInfo;
         }
       } else {
-        const decoded = safeAtob(body);
+        const decoded = safeAtob(body.replace(/\/$/, ""));
         if (!decoded || !decoded.includes("@")) return null;
         const atIndex = decoded.lastIndexOf("@");
         userInfo = decoded.slice(0, atIndex);
@@ -5569,16 +6957,51 @@
 
       const [method, password] = userInfo.split(/:(.*)/).filter((item) => item !== undefined);
       const { host, port } = parseHostPort(hostPort);
-      return createNode({
+      const rawPlugin = params.get("plugin") || "";
+      const parsedPlugin = parseSip003PluginParam(rawPlugin);
+      const uot = toBoolean(params.get("uot") || params.get("udp-over-tcp") || params.get("udp_over_tcp"));
+
+      const ssNode = createNode({
         tag,
         type: "shadowsocks",
         server: host,
         serverPort: port,
-        method: decodeURIComponent(method || "aes-128-gcm"),
-        password: decodeURIComponent(password || ""),
+        method: safeDecodeURIComponent(method || "aes-128-gcm"),
+        password: safeDecodeURIComponent(password || ""),
+        udpOverTcp: uot,
         tlsEnabled: false,
+        utlsFingerprint: "",
         source,
       });
+
+      if (parsedPlugin.name === "shadow-tls") {
+        const stlsTag = `${tag}_shadowtls`;
+        const stlsNode = createNode({
+          tag: stlsTag,
+          type: "shadowtls",
+          server: host,
+          serverPort: port,
+          password: parsedPlugin.map.password || "",
+          shadowtlsVersion: normalizeShadowTlsVersion(parsedPlugin.map.version || 3),
+          tlsEnabled: true,
+          serverName: parsedPlugin.map.host || parsedPlugin.map.sni || "",
+          alpn: parsedPlugin.map.alpn || "",
+          utlsFingerprint: normalizeUtlsFingerprint(parsedPlugin.map.fp || parsedPlugin.map.fingerprint || ""),
+          source,
+        });
+        ssNode.detour = stlsTag;
+        return [ssNode, stlsNode];
+      }
+
+      if (parsedPlugin.name === "obfs-local" || parsedPlugin.name === "simple-obfs" || parsedPlugin.name === "obfs") {
+        ssNode.plugin = "obfs-local";
+        ssNode.pluginOpts = parsedPlugin.opts;
+      } else if (parsedPlugin.name === "v2ray-plugin") {
+        ssNode.plugin = "v2ray-plugin";
+        ssNode.pluginOpts = parsedPlugin.opts;
+      }
+
+      return ssNode;
     } catch (error) {
       return null;
     }
@@ -5588,20 +7011,31 @@
     try {
       const encoded = link.replace(/^vmess:\/\//i, "");
       const data = JSON.parse(safeAtob(encoded));
+      const transportType = normalizeTransportType(data.net || data.type || "tcp");
+      const rawPath = data.path || "";
+      const wsEd = transportType === "ws" ? extractWsEarlyData(rawPath) : { path: rawPath, maxEarlyData: 0, earlyDataHeaderName: "" };
       const node = createNode({
         tag: data.ps || data.remark || "VMess",
         type: "vmess",
-        server: data.add || data.server || "",
+        server: stripIpv6Brackets(data.add || data.server || ""),
         serverPort: Number(data.port) || 443,
         uuid: data.id || data.uuid || "",
         security: data.scy || data.security || "auto",
         alterId: Number(data.aid) || 0,
-        transportType: normalizeTransportType(data.net || data.type || "tcp"),
-        path: data.path || "",
+        packetEncoding: data.packetEncoding || data.packet_encoding || "",
+        globalPadding: toBoolean(data.globalPadding ?? data.global_padding),
+        authenticatedLength: toBoolean(data.authenticatedLength ?? data.authenticated_length),
+        transportType,
+        path: transportType === "grpc" ? "" : wsEd.path,
         host: data.host || "",
-        tlsEnabled: Boolean(data.tls && data.tls !== "none"),
+        serviceName: transportType === "grpc" ? (data.serviceName || data.service_name || rawPath || "") : (data.serviceName || data.service_name || ""),
+        maxEarlyData: Number(data.maxEarlyData || data.max_early_data) || wsEd.maxEarlyData || 0,
+        earlyDataHeaderName: data.earlyDataHeaderName || data.early_data_header_name || wsEd.earlyDataHeaderName || "",
+        tlsEnabled: Boolean(data.tls && String(data.tls).toLowerCase() !== "none" && data.tls !== false),
         serverName: data.sni || data.serverName || data.host || "",
-        tlsInsecure: data.allowInsecure === "1",
+        tlsInsecure: toBoolean(data.allowInsecure ?? data.insecure ?? data.skipCertVerify),
+        utlsFingerprint: normalizeUtlsFingerprint(data.fp || data.fingerprint || ""),
+        alpn: valueToText(data.alpn),
         source,
       });
       return node;
@@ -5610,28 +7044,127 @@
     }
   }
 
-  function parseStandardUrl(link, type, source) {
+  function parseHysteria2Url(link, source) {
+    const normalized = link.trim().replace(/^hy2:\/\//i, "hysteria2://");
+    const hashIdx = normalized.indexOf("#");
+    const fragment = hashIdx >= 0 ? normalized.slice(hashIdx) : "";
+    const beforeHash = hashIdx >= 0 ? normalized.slice(0, hashIdx) : normalized;
+    const queryIdx = beforeHash.indexOf("?");
+    const query = queryIdx >= 0 ? beforeHash.slice(queryIdx) : "";
+    const beforeQuery = queryIdx >= 0 ? beforeHash.slice(0, queryIdx) : beforeHash;
+    const rest = beforeQuery.slice("hysteria2://".length);
+    const slashIdx = rest.indexOf("/");
+    const authority = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+    const pathPart = slashIdx >= 0 ? rest.slice(slashIdx) : "";
+    const atIdx = authority.lastIndexOf("@");
+    const authPart = atIdx >= 0 ? authority.slice(0, atIdx + 1) : "";
+    const hostPort = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;
+
+    let hostOnly = hostPort;
+    let portSpec = "";
+    if (hostPort.startsWith("[")) {
+      const closeIdx = hostPort.indexOf("]");
+      if (closeIdx >= 0) {
+        hostOnly = hostPort.slice(0, closeIdx + 1);
+        if (hostPort[closeIdx + 1] === ":") portSpec = hostPort.slice(closeIdx + 2);
+      }
+    } else {
+      const colonIdx = hostPort.indexOf(":");
+      if (colonIdx >= 0) {
+        hostOnly = hostPort.slice(0, colonIdx);
+        portSpec = hostPort.slice(colonIdx + 1);
+      }
+    }
+
+    let explicitPort = 0;
+    const authorityPorts = [];
+    if (portSpec) {
+      if (/^\d{1,5}$/.test(portSpec)) {
+        explicitPort = Number(portSpec);
+      } else {
+        for (const token of portSpec.split(/[,/;\s]+/).filter(Boolean)) {
+          if (/^\d{1,5}$/.test(token) && !explicitPort) explicitPort = Number(token);
+          else authorityPorts.push(token);
+        }
+      }
+    }
+
+    const urlPortPart = explicitPort > 0 ? `:${explicitPort}` : "";
+    const cleanUrl = `hysteria2://${authPart}${hostOnly}${urlPortPart}${pathPart}${query}${fragment}`;
+    return parseStandardUrl(cleanUrl, "hysteria2", source, { explicitPort, authorityPorts });
+  }
+
+  function parseStandardUrl(link, type, source, extras = null) {
     try {
       const url = new URL(link);
       const params = url.searchParams;
+      const caps = nodeProtocolMeta(type);
+      const isHy2 = type === "hysteria2";
+      const queryPorts = isHy2
+        ? params.get("mport") || params.get("ports") || params.get("server_ports") || params.get("serverPorts") || ""
+        : "";
+      const serverPorts = isHy2
+        ? formatHysteria2ServerPorts([...(extras?.authorityPorts || []), queryPorts].filter(Boolean).join(","))
+        : "";
+      const explicitPort = extras?.explicitPort > 0 ? extras.explicitPort : Number(url.port) || 0;
+      const tlsEnabled = Boolean(extras?.forceTls) || isTlsEnabled(params, type);
+      const serverPort = explicitPort || (isHy2 && serverPorts ? 0 : tlsEnabled ? 443 : defaultPortFor(type, params));
+      const rawObfs = isHy2 ? params.get("obfs") || params.get("obfs_type") || params.get("obfsType") || "" : "";
+      const obfsPassword = isHy2 ? params.get("obfs-password") || params.get("obfs_password") || params.get("obfsPassword") || "" : "";
+      const obfsType = isHy2 ? normalizeHysteria2ObfsType(rawObfs) || (!rawObfs && obfsPassword ? "salamander" : "") : "";
+      const hopInterval = isHy2
+        ? normalizeHopInterval(params.get("hop_interval") || params.get("hop-interval") || params.get("hopInterval") || "")
+        : "";
+      const password = isHy2 && url.username && url.password
+        ? safeDecodeURIComponent(`${url.username}:${url.password}`)
+        : ["trojan", "hysteria2", "anytls"].includes(type)
+          ? safeDecodeURIComponent(url.username || url.password || "")
+          : safeDecodeURIComponent(url.password || "");
+      const transportType = normalizeTransportType(params.get("type") || params.get("transport") || "tcp");
+      const rawPath = params.get("path") || "";
+      const wsEd = transportType === "ws" ? extractWsEarlyData(rawPath) : { path: rawPath, maxEarlyData: 0, earlyDataHeaderName: "" };
+      const maxEarlyData = Number(params.get("ed") || params.get("max_early_data") || params.get("maxEarlyData")) || wsEd.maxEarlyData || 0;
+      const earlyDataHeaderName = params.get("eh") || params.get("early_data_header_name") || params.get("earlyDataHeaderName") || (maxEarlyData > 0 ? wsEd.earlyDataHeaderName || "Sec-WebSocket-Protocol" : "");
+      const hasPeParam = params.has("packetEncoding") || params.has("packet_encoding");
+      const packetEncoding = type === "vless"
+        ? (hasPeParam ? (params.get("packetEncoding") ?? params.get("packet_encoding") ?? "") : "xudp")
+        : (params.get("packetEncoding") || params.get("packet_encoding") || "");
+      const pinSha256 = isHy2 ? (params.get("pinSHA256") || params.get("pin_sha256") || "") : "";
+
       const node = createNode({
-        tag: decodeURIComponent(url.hash.replace(/^#/, "")) || labelFor(outboundTypes, type),
+        tag: safeDecodeURIComponent(url.hash.replace(/^#/, "")) || labelFor(outboundTypes, type),
         type,
-        server: url.hostname,
-        serverPort: Number(url.port) || defaultPortFor(type, params),
-        uuid: type === "vless" ? decodeURIComponent(url.username || "") : "",
-        password: ["trojan", "hysteria2", "anytls"].includes(type) ? decodeURIComponent(url.username || url.password || "") : decodeURIComponent(url.password || ""),
-        username: type === "socks" || type === "http" ? decodeURIComponent(url.username || "") : "",
-        transportType: normalizeTransportType(params.get("type") || params.get("transport") || "tcp"),
-        path: params.get("path") || "",
+        server: stripIpv6Brackets(url.hostname),
+        serverPort,
+        serverPorts,
+        hopInterval,
+        upMbps: isHy2 ? parseMbps(params.get("upmbps") || params.get("up_mbps") || params.get("up")) : 0,
+        downMbps: isHy2 ? parseMbps(params.get("downmbps") || params.get("down_mbps") || params.get("down")) : 0,
+        obfsType,
+        obfsPassword: obfsType ? obfsPassword : "",
+        idleSessionCheckInterval: type === "anytls" ? normalizeHopInterval(params.get("idle_session_check_interval") || params.get("idle-session-check-interval") || "") : "",
+        idleSessionTimeout: type === "anytls" ? normalizeHopInterval(params.get("idle_session_timeout") || params.get("idle-session-timeout") || "") : "",
+        minIdleSession: type === "anytls" ? Math.max(0, Number(params.get("min_idle_session") || params.get("min-idle-session")) || 0) : 0,
+        uuid: type === "vless" ? safeDecodeURIComponent(url.username || "") : "",
+        password,
+        username: type === "socks" || type === "http" ? safeDecodeURIComponent(url.username || "") : "",
+        socksVersion: type === "socks" ? (extras?.socksVersion || params.get("version") || "5") : "5",
+        udpOverTcp: type === "socks" ? toBoolean(params.get("uot") || params.get("udp_over_tcp")) : false,
+        httpPath: type === "http" && url.pathname && url.pathname !== "/" ? url.pathname : "",
+        transportType,
+        path: wsEd.path,
         host: params.get("host") || "",
         serviceName: params.get("serviceName") || params.get("service_name") || "",
-        tlsEnabled: isTlsEnabled(params, type),
+        maxEarlyData,
+        earlyDataHeaderName,
+        tlsEnabled,
         serverName: params.get("sni") || params.get("serverName") || params.get("peer") || "",
-        tlsInsecure: ["1", "true"].includes((params.get("insecure") || params.get("allowInsecure") || "").toLowerCase()),
-        utlsFingerprint: normalizeUtlsFingerprint(params.get("fp") || params.get("fingerprint")) || "chrome",
+        disableSni: toBoolean(params.get("disable_sni") || params.get("disableSni")),
+        tlsInsecure: toBoolean(params.get("insecure") || params.get("allowInsecure") || params.get("allow_insecure") || params.get("skip-cert-verify")),
+        tlsCertSha256: pinSha256,
+        utlsFingerprint: caps.utls ? normalizeUtlsFingerprint(params.get("fp") || params.get("fingerprint")) : "",
         flow: normalizeVlessFlow(params.get("flow")),
-        packetEncoding: params.get("packetEncoding") || params.get("packet_encoding") || "xudp",
+        packetEncoding,
         alpn: params.get("alpn") || "",
         realityEnabled: (params.get("security") || "").toLowerCase() === "reality",
         realityPublicKey: params.get("pbk") || params.get("publicKey") || params.get("public_key") || "",
@@ -5648,18 +7181,25 @@
     try {
       const url = new URL(link);
       const params = url.searchParams;
-      const [uuid, password] = decodeURIComponent(url.username || "").split(/:(.*)/).filter((item) => item !== undefined);
+      const [uuid, password] = safeDecodeURIComponent(url.username || "").split(/:(.*)/).filter((item) => item !== undefined);
       return createNode({
-        tag: decodeURIComponent(url.hash.replace(/^#/, "")) || "TUIC",
+        tag: safeDecodeURIComponent(url.hash.replace(/^#/, "")) || "TUIC",
         type: "tuic",
-        server: url.hostname,
+        server: stripIpv6Brackets(url.hostname),
         serverPort: Number(url.port) || 443,
         uuid: uuid || "",
-        password: password || decodeURIComponent(url.password || ""),
+        password: password || safeDecodeURIComponent(url.password || ""),
         congestionControl: params.get("congestion_control") || params.get("congestionControl") || "bbr",
+        udpRelayMode: params.get("udp_relay_mode") || params.get("udpRelayMode") || "",
+        udpOverStream: toBoolean(params.get("udp_over_stream") || params.get("udpOverStream")),
+        zeroRttHandshake: toBoolean(params.get("reduce_rtt") || params.get("zero_rtt_handshake") || params.get("zeroRttHandshake")),
+        heartbeat: normalizeHopInterval(params.get("heartbeat") || ""),
         tlsEnabled: true,
         serverName: params.get("sni") || "",
-        tlsInsecure: ["1", "true"].includes((params.get("insecure") || "").toLowerCase()),
+        disableSni: toBoolean(params.get("disable_sni") || params.get("disableSni")),
+        tlsInsecure: toBoolean(params.get("insecure") || params.get("allow_insecure") || params.get("allowInsecure")),
+        alpn: params.get("alpn") || "",
+        utlsFingerprint: "",
         source,
       });
     } catch (error) {
@@ -5667,41 +7207,334 @@
     }
   }
 
+  function parseHysteriaV1Url(link, source) {
+    try {
+      const url = new URL(link.replace(/^hy:\/\//i, "hysteria://"));
+      const params = url.searchParams;
+      return createNode({
+        tag: safeDecodeURIComponent(url.hash.replace(/^#/, "")) || "Hysteria",
+        type: "hysteria",
+        server: stripIpv6Brackets(url.hostname),
+        serverPort: Number(url.port) || 443,
+        password: params.get("auth") || params.get("auth_str") || safeDecodeURIComponent(url.username || ""),
+        obfsPassword: params.get("obfsParam") || params.get("obfs") || "",
+        upMbps: parseMbps(params.get("upmbps") || params.get("up_mbps") || params.get("up")),
+        downMbps: parseMbps(params.get("downmbps") || params.get("down_mbps") || params.get("down")),
+        tlsEnabled: true,
+        serverName: params.get("peer") || params.get("sni") || "",
+        tlsInsecure: toBoolean(params.get("insecure") || params.get("allowInsecure")),
+        alpn: params.get("alpn") || "",
+        utlsFingerprint: "",
+        source,
+      });
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function parseNaiveUrl(link, source) {
+    try {
+      const isQuic = /^naive\+quic:\/\//i.test(link);
+      const url = new URL(link.replace(/^naive\+(https|quic):\/\//i, "https://"));
+      const params = url.searchParams;
+      return createNode({
+        tag: safeDecodeURIComponent(url.hash.replace(/^#/, "")) || "Naive",
+        type: "naive",
+        server: stripIpv6Brackets(url.hostname),
+        serverPort: Number(url.port) || 443,
+        username: safeDecodeURIComponent(url.username || ""),
+        password: safeDecodeURIComponent(url.password || ""),
+        naiveQuic: isQuic,
+        tlsEnabled: true,
+        serverName: params.get("sni") || "",
+        tlsInsecure: toBoolean(params.get("insecure")),
+        utlsFingerprint: "",
+        source,
+      });
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function parseShadowTlsUrl(link, source) {
+    try {
+      const url = new URL(link);
+      const params = url.searchParams;
+      return createNode({
+        tag: safeDecodeURIComponent(url.hash.replace(/^#/, "")) || "ShadowTLS",
+        type: "shadowtls",
+        server: stripIpv6Brackets(url.hostname),
+        serverPort: Number(url.port) || 443,
+        password: safeDecodeURIComponent(url.username || url.password || ""),
+        shadowtlsVersion: normalizeShadowTlsVersion(params.get("version") || params.get("v") || 3),
+        tlsEnabled: true,
+        serverName: params.get("sni") || params.get("host") || "",
+        tlsInsecure: toBoolean(params.get("insecure") || params.get("allowInsecure")),
+        alpn: params.get("alpn") || "",
+        utlsFingerprint: normalizeUtlsFingerprint(params.get("fp") || params.get("fingerprint")),
+        source,
+      });
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function parseSshUrl(link, source) {
+    try {
+      const url = new URL(link);
+      return createNode({
+        tag: safeDecodeURIComponent(url.hash.replace(/^#/, "")) || "SSH",
+        type: "ssh",
+        server: stripIpv6Brackets(url.hostname),
+        serverPort: Number(url.port) || 22,
+        username: safeDecodeURIComponent(url.username || ""),
+        password: safeDecodeURIComponent(url.password || ""),
+        tlsEnabled: false,
+        utlsFingerprint: "",
+        source,
+      });
+    } catch (error) {
+      return null;
+    }
+  }
+
+  const OUTBOUND_KNOWN_TOP_KEYS = new Set([
+    "type", "tag", "server", "server_port", "serverPort", "server_ports", "serverPorts",
+    "hop_interval", "hopInterval", "up_mbps", "down_mbps", "bbr_profile", "obfs", "network",
+    "detour", "domain_resolver", "domain_strategy",
+    "connect_timeout", "tcp_fast_open", "tcp_multi_path", "udp_fragment",
+    "uuid", "password", "method", "plugin", "plugin_opts", "udp_over_tcp",
+    "security", "alter_id", "global_padding", "authenticated_length",
+    "flow", "packet_encoding", "congestion_control", "udp_relay_mode", "udp_over_stream",
+    "zero_rtt_handshake", "heartbeat", "idle_session_check_interval", "idle_session_timeout", "min_idle_session",
+    "version", "username", "user", "path", "headers", "extra_headers", "disable_version_fallback",
+    "auth", "auth_str", "recv_window_conn", "recv_window", "disable_mtu_discovery",
+    "insecure_concurrency", "quic", "quic_congestion_control",
+    "psk", "mode", "obfs_mode", "obfs_host",
+    "private_key", "private_key_path", "private_key_passphrase",
+    "host_key", "host_key_algorithms", "client_version",
+    "executable_path", "data_directory", "extra_args", "torrc",
+    "tls", "transport", "multiplex",
+  ]);
+  const OUTBOUND_KNOWN_TLS_KEYS = new Set([
+    "enabled", "server_name", "disable_sni", "insecure", "alpn", "utls", "reality",
+    "min_version", "max_version", "certificate_public_key_sha256", "certificate",
+    "fragment", "record_fragment", "ech",
+  ]);
+  const OUTBOUND_KNOWN_TRANSPORT_KEYS = new Set([
+    "type", "path", "host", "headers", "service_name", "max_early_data", "early_data_header_name",
+    "method", "idle_timeout", "ping_timeout", "permit_without_stream",
+  ]);
+  const OUTBOUND_KNOWN_MULTIPLEX_KEYS = new Set([
+    "enabled", "protocol", "max_connections", "min_streams", "max_streams", "padding", "brutal",
+  ]);
+
+  function extractOutboundExtra(outbound) {
+    const extra = {};
+    for (const [key, value] of Object.entries(outbound)) {
+      if (!OUTBOUND_KNOWN_TOP_KEYS.has(key) && value !== undefined) extra[key] = clone(value);
+    }
+    if (outbound.udp_over_tcp && typeof outbound.udp_over_tcp === "object") {
+      const uotExtraKeys = Object.keys(outbound.udp_over_tcp).filter((k) => !["enabled", "version"].includes(k));
+      if (uotExtraKeys.length) extra.udp_over_tcp = clone(outbound.udp_over_tcp);
+    }
+    if (outbound.tls && typeof outbound.tls === "object") {
+      const tlsExtra = {};
+      for (const [key, value] of Object.entries(outbound.tls)) {
+        if (!OUTBOUND_KNOWN_TLS_KEYS.has(key) && value !== undefined) tlsExtra[key] = clone(value);
+      }
+      if (outbound.tls.ech && typeof outbound.tls.ech === "object") {
+        const echExtra = {};
+        for (const [key, value] of Object.entries(outbound.tls.ech)) {
+          if (!["enabled", "config", "query_server_name"].includes(key) && value !== undefined) echExtra[key] = clone(value);
+        }
+        if (Object.keys(echExtra).length) tlsExtra.ech = echExtra;
+      }
+      if (Object.keys(tlsExtra).length) extra.tls = tlsExtra;
+    }
+    if (outbound.transport && typeof outbound.transport === "object") {
+      const trExtra = {};
+      for (const [key, value] of Object.entries(outbound.transport)) {
+        if (!OUTBOUND_KNOWN_TRANSPORT_KEYS.has(key) && value !== undefined) trExtra[key] = clone(value);
+      }
+      if (Object.keys(trExtra).length) extra.transport = trExtra;
+    }
+    if (outbound.multiplex && typeof outbound.multiplex === "object") {
+      const muxExtra = {};
+      for (const [key, value] of Object.entries(outbound.multiplex)) {
+        if (!OUTBOUND_KNOWN_MULTIPLEX_KEYS.has(key) && value !== undefined) muxExtra[key] = clone(value);
+      }
+      if (Object.keys(muxExtra).length) extra.multiplex = muxExtra;
+    }
+    return Object.keys(extra).length ? JSON.stringify(extra, null, 2) : "";
+  }
+
   function outboundToNode(outbound) {
     if (!outbound || !outboundTypes.some((item) => item.value === outbound.type)) return null;
+    const type = outbound.type;
+    const caps = nodeProtocolMeta(type);
+    const isHy2 = type === "hysteria2";
+    const isHy1 = type === "hysteria";
+    const serverPorts = isHy2 ? formatHysteria2ServerPorts(outbound.server_ports || outbound.serverPorts) : "";
+    const rawPort = outbound.server_port ?? outbound.serverPort;
+    const serverPort = type === "tor"
+      ? 0
+      : isHy2 && serverPorts && (rawPort === undefined || rawPort === null || rawPort === 0)
+        ? 0
+        : Number(rawPort || 443);
+    const obfsType = isHy2 ? normalizeHysteria2ObfsType(outbound.obfs?.type) : "";
+    const obfsPassword = isHy1
+      ? String(typeof outbound.obfs === "string" ? outbound.obfs : "")
+      : obfsType
+        ? String(outbound.obfs?.password || "")
+        : "";
+    const transportType = normalizeTransportType(outbound.transport?.type || "tcp");
+    const tlsEnabled = protocolRequiresTls(type)
+      ? true
+      : caps.tls === "none"
+        ? false
+        : Boolean(outbound.tls?.enabled);
+    const utlsFingerprint = caps.utls
+      ? (outbound.tls?.utls?.enabled === false ? "" : outbound.tls?.utls?.fingerprint || (outbound.tls?.utls?.enabled ? "chrome" : ""))
+      : "";
+    const echConfig = Array.isArray(outbound.tls?.ech?.config)
+      ? outbound.tls.ech.config.join("\n")
+      : String(outbound.tls?.ech?.config || "");
+    const packetEncoding = outbound.packet_encoding !== undefined
+      ? String(outbound.packet_encoding)
+      : type === "vless"
+        ? "xudp"
+        : "";
+    const transportHost = transportType === "ws"
+      ? (outbound.transport?.headers?.Host || outbound.transport?.headers?.host || "")
+      : transportType === "httpupgrade"
+        ? (outbound.transport?.host || "")
+        : arrayToText(outbound.transport?.host);
+    const udpFragment = outbound.udp_fragment === true ? "true" : outbound.udp_fragment === false ? "false" : "";
+    const uotVersion = outbound.udp_over_tcp && typeof outbound.udp_over_tcp === "object" && outbound.udp_over_tcp.version
+      ? String(outbound.udp_over_tcp.version)
+      : "";
+    const tlsCertificate = Array.isArray(outbound.tls?.certificate)
+      ? outbound.tls.certificate.join("\n")
+      : String(outbound.tls?.certificate || "");
+    const muxMaxConns = outbound.multiplex?.max_connections !== undefined
+      ? Math.max(0, Number(outbound.multiplex.max_connections) || 0)
+      : outbound.multiplex?.max_streams
+        ? 0
+        : 4;
+
     return createNode({
-      tag: outbound.tag || outbound.type,
-      type: outbound.type,
+      tag: outbound.tag || type,
+      type,
       server: outbound.server || "",
-      serverPort: outbound.server_port || outbound.serverPort || 443,
+      serverPort,
+      serverPorts,
+      hopInterval: isHy2 ? normalizeHopInterval(outbound.hop_interval || outbound.hopInterval) : "",
+      upMbps: (isHy2 || isHy1) ? parseMbps(outbound.up_mbps) : 0,
+      downMbps: (isHy2 || isHy1) ? parseMbps(outbound.down_mbps) : 0,
+      bbrProfile: isHy2 ? (outbound.bbr_profile || "") : "",
+      obfsType,
+      obfsPassword,
+      hysteriaAuth: isHy1 ? (outbound.auth || "") : "",
+      recvWindowConn: isHy1 ? (Number(outbound.recv_window_conn) || 0) : 0,
+      recvWindow: isHy1 ? (Number(outbound.recv_window) || 0) : 0,
+      disableMtuDiscovery: isHy1 ? Boolean(outbound.disable_mtu_discovery) : false,
+      network: caps.network ? normalizeNodeNetwork(outbound.network) : "",
       detour: outbound.detour || "",
       domainStrategy: normalizeNodeDomainStrategy(outbound.domain_resolver?.strategy || outbound.domain_strategy),
       domainResolver: typeof outbound.domain_resolver === "string" ? outbound.domain_resolver : outbound.domain_resolver?.server || "",
+      connectTimeout: normalizeHopInterval(outbound.connect_timeout || ""),
+      tcpFastOpen: Boolean(outbound.tcp_fast_open),
+      tcpMultiPath: Boolean(outbound.tcp_multi_path),
+      udpFragment,
       uuid: outbound.uuid || "",
-      password: outbound.password || "",
+      password: isHy1 ? (outbound.auth_str || outbound.password || "") : (outbound.password || ""),
       method: outbound.method || "2022-blake3-aes-128-gcm",
+      plugin: outbound.plugin || "",
+      pluginOpts: outbound.plugin_opts || "",
+      udpOverTcp: Boolean(outbound.udp_over_tcp === true || outbound.udp_over_tcp?.enabled),
+      udpOverTcpVersion: uotVersion,
       security: outbound.security || "auto",
       alterId: outbound.alter_id || 0,
+      globalPadding: Boolean(outbound.global_padding),
+      authenticatedLength: Boolean(outbound.authenticated_length),
       flow: outbound.flow || "",
-      packetEncoding: outbound.packet_encoding || "xudp",
-      congestionControl: outbound.congestion_control || "bbr",
+      packetEncoding,
+      congestionControl: outbound.congestion_control || outbound.quic_congestion_control || "bbr",
+      udpRelayMode: outbound.udp_relay_mode || "",
+      udpOverStream: Boolean(outbound.udp_over_stream),
+      zeroRttHandshake: Boolean(outbound.zero_rtt_handshake),
+      heartbeat: normalizeHopInterval(outbound.heartbeat || ""),
+      idleSessionCheckInterval: normalizeHopInterval(outbound.idle_session_check_interval || ""),
+      idleSessionTimeout: normalizeHopInterval(outbound.idle_session_timeout || ""),
+      minIdleSession: Math.max(0, Number(outbound.min_idle_session) || 0),
       shadowtlsVersion: normalizeShadowTlsVersion(outbound.version),
-      username: outbound.username || "",
-      transportType: outbound.transport?.type || "tcp",
+      socksVersion: type === "socks" && outbound.version ? String(outbound.version) : "5",
+      httpVersion: type === "http" && outbound.version ? String(outbound.version) : "",
+      httpDisableVersionFallback: type === "http" ? Boolean(outbound.disable_version_fallback) : false,
+      httpPath: type === "http" ? (outbound.path || "") : "",
+      httpHeaders: type === "http"
+        ? formatHeadersObject(outbound.headers)
+        : type === "naive"
+          ? formatHeadersObject(outbound.extra_headers)
+          : "",
+      insecureConcurrency: Number(outbound.insecure_concurrency) || 0,
+      naiveQuic: Boolean(outbound.quic),
+      psk: outbound.psk || "",
+      snellVersion: type === "snell" && Number(outbound.version) === 6 ? 6 : 4,
+      snellMode: type === "snell" ? (outbound.mode || "") : "",
+      obfsMode: outbound.obfs_mode || "",
+      obfsHost: outbound.obfs_host || "",
+      privateKey: Array.isArray(outbound.private_key) ? outbound.private_key.join("\n") : (outbound.private_key || ""),
+      privateKeyPath: outbound.private_key_path || "",
+      privateKeyPassphrase: outbound.private_key_passphrase || "",
+      sshHostKey: Array.isArray(outbound.host_key) ? outbound.host_key.join("\n") : (outbound.host_key || ""),
+      sshHostKeyAlgorithms: arrayToText(outbound.host_key_algorithms),
+      sshClientVersion: outbound.client_version || "",
+      torExecutablePath: outbound.executable_path || "",
+      torDataDirectory: outbound.data_directory || "",
+      torExtraArgs: Array.isArray(outbound.extra_args) ? outbound.extra_args.join(" ") : (outbound.extra_args || ""),
+      torrc: formatKeyValueMap(outbound.torrc),
+      username: type === "ssh" ? (outbound.user || outbound.username || "") : (outbound.username || ""),
+      transportType,
       path: outbound.transport?.path || "",
-      host: outbound.transport?.headers?.Host || arrayToText(outbound.transport?.host) || "",
+      host: transportHost,
       serviceName: outbound.transport?.service_name || "",
-      tlsEnabled: Boolean(outbound.tls?.enabled || outbound.tls),
+      maxEarlyData: Number(outbound.transport?.max_early_data) || 0,
+      earlyDataHeaderName: outbound.transport?.early_data_header_name || "",
+      httpMethod: outbound.transport?.method || "",
+      transportHeaders: formatHeadersObject(outbound.transport?.headers, transportType === "ws"),
+      transportIdleTimeout: normalizeHopInterval(outbound.transport?.idle_timeout || ""),
+      transportPingTimeout: normalizeHopInterval(outbound.transport?.ping_timeout || ""),
+      grpcPermitWithoutStream: Boolean(outbound.transport?.permit_without_stream),
+      tlsEnabled,
       serverName: outbound.tls?.server_name || "",
+      disableSni: Boolean(outbound.tls?.disable_sni),
       tlsInsecure: Boolean(outbound.tls?.insecure),
-      utlsFingerprint: outbound.tls?.utls?.enabled === false ? "" : outbound.tls?.utls?.fingerprint || (outbound.tls?.utls?.enabled ? "chrome" : ""),
+      tlsMinVersion: outbound.tls?.min_version || "",
+      tlsMaxVersion: outbound.tls?.max_version || "",
+      tlsCertSha256: arrayToText(outbound.tls?.certificate_public_key_sha256),
+      tlsCertificate,
+      utlsFingerprint,
       alpn: arrayToText(outbound.tls?.alpn),
+      tlsFragment: Boolean(outbound.tls?.fragment),
+      tlsRecordFragment: Boolean(outbound.tls?.record_fragment),
+      echEnabled: Boolean(outbound.tls?.ech?.enabled),
+      echConfig,
+      echQueryServerName: outbound.tls?.ech?.query_server_name || "",
       realityEnabled: Boolean(outbound.tls?.reality?.enabled),
       realityPublicKey: outbound.tls?.reality?.public_key || "",
       realityShortId: outbound.tls?.reality?.short_id || "",
       multiplexEnabled: Boolean(outbound.multiplex?.enabled),
       multiplexProtocol: outbound.multiplex?.protocol || "smux",
-      multiplexMaxConnections: outbound.multiplex?.max_connections || 4,
+      multiplexMaxConnections: muxMaxConns,
+      multiplexMinStreams: Number(outbound.multiplex?.min_streams) || 0,
+      multiplexMaxStreams: Number(outbound.multiplex?.max_streams) || 0,
+      multiplexPadding: Boolean(outbound.multiplex?.padding),
+      multiplexBrutalEnabled: Boolean(outbound.multiplex?.brutal?.enabled),
+      multiplexBrutalUpMbps: Number(outbound.multiplex?.brutal?.up_mbps) || 0,
+      multiplexBrutalDownMbps: Number(outbound.multiplex?.brutal?.down_mbps) || 0,
+      extraJson: extractOutboundExtra(outbound),
       source: "sing-box config",
     });
   }
@@ -7326,14 +9159,59 @@
   }
 
   function normalizeTransportType(value) {
-    const type = String(value || "tcp").toLowerCase();
+    const type = String(value || "tcp").trim().toLowerCase();
     if (type === "websocket") return "ws";
-    if (type === "h2" || type === "httpupgrade") return "http";
-    if (["tcp", "ws", "grpc", "http"].includes(type)) return type;
+    if (type === "h2") return "http";
+    if (["tcp", "ws", "grpc", "http", "httpupgrade", "quic"].includes(type)) return type;
     return "tcp";
   }
 
-  // sing-box 里 trojan/hysteria2/tuic/anytls 强制要求 TLS，缺少 tls 会在启动时报
+  function normalizeNodeNetwork(value) {
+    const net = String(value || "").trim().toLowerCase();
+    return net === "tcp" || net === "udp" ? net : "";
+  }
+
+  function safeDecodeURIComponent(value) {
+    const text = String(value ?? "");
+    try {
+      return decodeURIComponent(text);
+    } catch (error) {
+      return text;
+    }
+  }
+
+  function parseMbps(value) {
+    if (value === undefined || value === null || value === "") return 0;
+    if (typeof value === "number") return Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+    const text = String(value).trim();
+    const match = /^(\d+(?:\.\d+)?)\s*(bps|kbps|mbps|gbps|b|kb|mb|gb)?$/i.exec(text);
+    if (!match) return 0;
+    const num = Number(match[1]);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    const unit = (match[2] || "mbps").toLowerCase();
+    if (unit === "gbps" || unit === "gb") return Math.round(num * 1000);
+    if (unit === "kbps" || unit === "kb") return Math.max(1, Math.round(num / 1000));
+    if (unit === "bps" || unit === "b") return Math.max(1, Math.round(num / 1000000));
+    return Math.round(num);
+  }
+
+  function extractWsEarlyData(pathValue) {
+    const raw = String(pathValue || "");
+    if (!raw || !/[?&]ed=\d+/i.test(raw)) return { path: raw, maxEarlyData: 0, earlyDataHeaderName: "" };
+    const [base, query = ""] = raw.split("?");
+    const params = new URLSearchParams(query);
+    const ed = Number(params.get("ed")) || 0;
+    if (ed <= 0) return { path: raw, maxEarlyData: 0, earlyDataHeaderName: "" };
+    params.delete("ed");
+    const rest = params.toString();
+    return {
+      path: rest ? `${base}?${rest}` : base,
+      maxEarlyData: ed,
+      earlyDataHeaderName: "Sec-WebSocket-Protocol",
+    };
+  }
+
+  // sing-box 里 trojan/hysteria2/tuic/anytls/shadowtls/hysteria/naive 强制要求 TLS，缺少 tls 会在启动时报
   // initialize outbound[n]: TLS required，因此统一用 tlsRequiredProtocols 判定。
 
   // Xray's xtls-rprx-vision-udp443 variant only changes server-side UDP/443
@@ -7354,14 +9232,16 @@
 
   function isTlsEnabled(params, type) {
     const security = (params.get("security") || params.get("tls") || "").toLowerCase();
-    if (["tls", "reality"].includes(security)) return true;
-    if (["trojan", "hysteria2", "anytls"].includes(type)) return true;
+    if (["tls", "reality", "1", "true"].includes(security)) return true;
+    if (protocolRequiresTls(type)) return true;
     return false;
   }
 
   function defaultPortFor(type, params) {
     if (params && isTlsEnabled(params, type)) return 443;
     if (type === "http") return 80;
+    if (type === "socks") return 1080;
+    if (type === "ssh") return 22;
     return 443;
   }
 
@@ -7483,54 +9363,220 @@
     return merged;
   }
 
+  function normalizePortRangeToken(token) {
+    const text = String(token || "").trim();
+    if (!text) return "";
+    if (/^\d{1,5}$/.test(text)) {
+      const port = Number(text);
+      return port >= 1 && port <= 65535 ? `${port}:${port}` : text;
+    }
+    const rangeMatch = /^(\d{1,5})?[-:](\d{1,5})?$/.exec(text);
+    if (rangeMatch && (rangeMatch[1] || rangeMatch[2])) {
+      return `${rangeMatch[1] || ""}:${rangeMatch[2] || ""}`;
+    }
+    return text;
+  }
+
+  function parseHysteria2ServerPortsList(value) {
+    const rawItems = Array.isArray(value)
+      ? value.flatMap((entry) => String(entry ?? "").split(/[,/;\n\s]+/))
+      : String(value ?? "").split(/[,/;\n\s]+/);
+    return unique(rawItems.map(normalizePortRangeToken).filter(Boolean));
+  }
+
+  function formatHysteria2ServerPorts(value) {
+    return parseHysteria2ServerPortsList(value).join(", ");
+  }
+
+  function isValidHysteria2PortRange(token) {
+    const match = /^(\d{1,5})?:(\d{1,5})?$/.exec(String(token || "").trim());
+    if (!match || (!match[1] && !match[2])) return false;
+    const start = match[1] ? Number(match[1]) : null;
+    const end = match[2] ? Number(match[2]) : null;
+    if (start !== null && (start < 1 || start > 65535)) return false;
+    if (end !== null && (end < 1 || end > 65535)) return false;
+    if (start !== null && end !== null && start > end) return false;
+    return true;
+  }
+
+  function normalizeHopInterval(value) {
+    const text = String(value ?? "").trim();
+    if (!text) return "";
+    if (/^\d+(?:\.\d+)?$/.test(text)) {
+      return Number(text) > 0 ? `${text}s` : "";
+    }
+    return text;
+  }
+
+  function isValidGoDuration(value) {
+    return /^(?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|s|m|h))+$/.test(String(value || "").trim());
+  }
+
+  function normalizeHysteria2ObfsType(value) {
+    return String(value || "").trim().toLowerCase() === "salamander" ? "salamander" : "";
+  }
+
   function normalizeNode(node) {
+    const type = node.type || "vless";
+    const caps = nodeProtocolMeta(type);
+    const serverPorts = type === "hysteria2" ? formatHysteria2ServerPorts(node.serverPorts || node.server_ports) : "";
+    const rawPort = node.serverPort ?? node.server_port;
+    const serverPort = type === "tor"
+      ? 0
+      : type === "hysteria2" && serverPorts && (rawPort === 0 || rawPort === "0" || rawPort === "")
+        ? 0
+        : Number(rawPort || 443);
+    const obfsType = type === "hysteria2" ? normalizeHysteria2ObfsType(node.obfsType || node.obfs?.type) : "";
+    const obfsPassword = type === "hysteria"
+      ? String(node.obfsPassword ?? (typeof node.obfs === "string" ? node.obfs : "") ?? "")
+      : obfsType
+        ? String(node.obfsPassword ?? node.obfs?.password ?? "")
+        : "";
     const normalized = {
       id: node.id || uid("node"),
       tag: node.tag || "node",
-      type: node.type || "vless",
+      type,
       server: "",
-      serverPort: 443,
+      serverPort: type === "tor" ? 0 : 443,
+      serverPorts: "",
+      hopInterval: "",
+      upMbps: 0,
+      downMbps: 0,
+      bbrProfile: "",
+      obfsType: "",
+      obfsPassword: "",
+      hysteriaAuth: "",
+      recvWindowConn: 0,
+      recvWindow: 0,
+      disableMtuDiscovery: false,
+      network: "",
       detour: "",
       domainStrategy: "",
       domainResolver: "",
+      connectTimeout: "",
+      tcpFastOpen: false,
+      tcpMultiPath: false,
+      udpFragment: "",
       uuid: "",
       password: "",
       method: "2022-blake3-aes-128-gcm",
+      plugin: "",
+      pluginOpts: "",
+      udpOverTcp: false,
+      udpOverTcpVersion: "",
       security: "auto",
       alterId: 0,
+      globalPadding: false,
+      authenticatedLength: false,
       flow: "",
-      packetEncoding: "xudp",
+      packetEncoding: type === "vless" ? "xudp" : "",
       congestionControl: "bbr",
+      udpRelayMode: "",
+      udpOverStream: false,
+      zeroRttHandshake: false,
+      heartbeat: "",
+      idleSessionCheckInterval: "",
+      idleSessionTimeout: "",
+      minIdleSession: 0,
       shadowtlsVersion: 3,
+      socksVersion: "5",
+      httpVersion: "",
+      httpDisableVersionFallback: false,
+      httpPath: "",
+      httpHeaders: "",
+      insecureConcurrency: 0,
+      naiveQuic: false,
+      psk: "",
+      snellVersion: 4,
+      snellMode: "",
+      obfsMode: "",
+      obfsHost: "",
+      privateKey: "",
+      privateKeyPath: "",
+      privateKeyPassphrase: "",
+      sshHostKey: "",
+      sshHostKeyAlgorithms: "",
+      sshClientVersion: "",
+      torExecutablePath: "",
+      torDataDirectory: "",
+      torExtraArgs: "",
+      torrc: "",
       username: "",
       transportType: "tcp",
       path: "",
       host: "",
       serviceName: "",
-      tlsEnabled: true,
+      maxEarlyData: 0,
+      earlyDataHeaderName: "",
+      httpMethod: "",
+      transportHeaders: "",
+      transportIdleTimeout: "",
+      transportPingTimeout: "",
+      grpcPermitWithoutStream: false,
+      tlsEnabled: caps.tls !== "none",
       serverName: "",
+      disableSni: false,
       tlsInsecure: false,
-      utlsFingerprint: "chrome",
+      tlsMinVersion: "",
+      tlsMaxVersion: "",
+      tlsCertSha256: "",
+      tlsCertificate: "",
+      utlsFingerprint: "",
       alpn: "",
+      tlsFragment: false,
+      tlsRecordFragment: false,
+      echEnabled: false,
+      echConfig: "",
+      echQueryServerName: "",
       realityEnabled: false,
       realityPublicKey: "",
       realityShortId: "",
       multiplexEnabled: false,
       multiplexProtocol: "smux",
       multiplexMaxConnections: 4,
+      multiplexMinStreams: 0,
+      multiplexMaxStreams: 0,
+      multiplexPadding: false,
+      multiplexBrutalEnabled: false,
+      multiplexBrutalUpMbps: 0,
+      multiplexBrutalDownMbps: 0,
+      extraJson: "",
       source: "manual",
       folderId: "",
       ...node,
-      serverPort: Number(node.serverPort || node.server_port || 443),
+      type,
+      serverPort,
+      serverPorts,
+      hopInterval: type === "hysteria2" ? normalizeHopInterval(node.hopInterval || node.hop_interval) : "",
+      upMbps: (type === "hysteria2" || type === "hysteria") ? parseMbps(node.upMbps ?? node.up_mbps) : 0,
+      downMbps: (type === "hysteria2" || type === "hysteria") ? parseMbps(node.downMbps ?? node.down_mbps) : 0,
+      obfsType,
+      obfsPassword,
+      network: caps.network ? normalizeNodeNetwork(node.network) : "",
       detour: String(node.detour || node.dialerProxy || node.dialer_proxy || "").trim(),
     };
-    normalized.utlsFingerprint = normalizeUtlsFingerprint(normalized.utlsFingerprint);
+    normalized.utlsFingerprint = caps.utls ? normalizeUtlsFingerprint(normalized.utlsFingerprint) : "";
+    normalized.transportType = caps.transport ? normalizeTransportType(normalized.transportType) : "tcp";
     normalized.domainStrategy = normalizeNodeDomainStrategy(normalized.domainStrategy);
     normalized.domainResolver = String(normalized.domainResolver || "").trim();
+    normalized.connectTimeout = normalizeHopInterval(normalized.connectTimeout);
+    normalized.udpFragment = ["true", "false"].includes(String(normalized.udpFragment || "")) ? String(normalized.udpFragment) : "";
     normalized.shadowtlsVersion = normalizeShadowTlsVersion(normalized.shadowtlsVersion);
+    normalized.heartbeat = type === "tuic" ? normalizeHopInterval(normalized.heartbeat) : "";
+    normalized.idleSessionCheckInterval = type === "anytls" ? normalizeHopInterval(normalized.idleSessionCheckInterval) : "";
+    normalized.idleSessionTimeout = type === "anytls" ? normalizeHopInterval(normalized.idleSessionTimeout) : "";
+    normalized.minIdleSession = type === "anytls" ? Math.max(0, Number(normalized.minIdleSession) || 0) : 0;
+    normalized.snellVersion = Number(normalized.snellVersion) === 6 ? 6 : 4;
+    normalized.bbrProfile = ["standard", "conservative", "aggressive"].includes(normalized.bbrProfile) ? normalized.bbrProfile : "";
+    normalized.snellMode = ["default", "unshaped", "unsafe-raw"].includes(normalized.snellMode) ? normalized.snellMode : "";
+    normalized.udpOverTcpVersion = ["1", "2"].includes(String(normalized.udpOverTcpVersion || "")) ? String(normalized.udpOverTcpVersion) : "";
+    normalized.multiplexMaxConnections = Math.max(0, Number(normalized.multiplexMaxConnections ?? 4) || 0);
+    normalized.extraJson = typeof normalized.extraJson === "string" ? normalized.extraJson.trim() : "";
     if (protocolRequiresTls(normalized.type)) {
       normalized.tlsEnabled = true;
       normalized.serverName = String(normalized.serverName || "").trim();
+    } else if (caps.tls === "none") {
+      normalized.tlsEnabled = false;
     }
     return normalized;
   }

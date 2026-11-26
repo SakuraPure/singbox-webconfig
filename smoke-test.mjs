@@ -1733,4 +1733,747 @@ for (const [version, target] of [["1.15.0-alpha.13", "1.15.x"], ["1.16.0-beta.1"
   }
 }
 
+// Hysteria2 port hopping (server_ports + hop_interval) and Salamander obfs across
+// share links, mihomo YAML, sing-box JSON round-trip, validation, and MCP redaction.
+{
+  const workshop = await createHeadlessWorkshop();
+  workshop.api.importText([
+    "hysteria2://hy2-secret@hy2-a.example.com:443?mport=20000-50000&hop-interval=30&obfs=salamander&obfs-password=sal-a&sni=cdn-a.example.com&insecure=1#Hy2-Query",
+    "hy2://hy2-b%3Apass@hy2-b.example.com:443,20000-20100,30000-30100/?obfs=salamander&obfs-password=sal-b#Hy2-Auth-Multi",
+    "hy2://hy2-range@hy2-c.example.com:20000-50000?obfs-password=sal-c#Hy2-Range-Only",
+    "hy2://hy2-v6@[2001:db8::1]:443,60000-61000?sni=v6.example.com#Hy2-IPv6",
+  ].join("\n"));
+
+  workshop.api.importText(`proxies:
+  - name: Hy2-YAML-Scalar
+    type: hysteria2
+    server: hy2-yaml1.example.com
+    port: 443
+    ports: 20000-50000,30000-30100
+    hop-interval: 45
+    password: yaml-pw-1
+    obfs: salamander
+    obfs-password: yaml-sal-1
+    sni: yaml1.example.com
+  - name: Hy2-YAML-Block
+    type: hysteria2
+    server: hy2-yaml2.example.com
+    ports:
+      - 10000-20000
+      - 443
+    hop_interval: 1m
+    password: yaml-pw-2
+    obfs:
+      type: salamander
+      password: yaml-sal-2
+`);
+
+  workshop.api.importText(JSON.stringify({
+    outbounds: [
+      {
+        type: "hysteria2",
+        tag: "Hy2-JSON",
+        server: "hy2-json.example.com",
+        server_ports: ["20000:50000"],
+        hop_interval: "20s",
+        password: "json-pw",
+        obfs: { type: "salamander", password: "json-sal" },
+        tls: { enabled: true, server_name: "json.example.com" },
+      },
+    ],
+  }));
+
+  workshop.api.render();
+  const cfg = workshop.api.buildConfig();
+  const byTag = (tag) => cfg.outbounds.find((item) => item.tag === tag);
+
+  const q = byTag("Hy2-Query");
+  if (
+    q?.server_port !== 443 ||
+    JSON.stringify(q?.server_ports) !== '["20000:50000"]' ||
+    q?.hop_interval !== "30s" ||
+    q?.obfs?.type !== "salamander" ||
+    q?.obfs?.password !== "sal-a" ||
+    q?.tls?.server_name !== "cdn-a.example.com" ||
+    q?.tls?.insecure !== true
+  ) {
+    throw new Error(`Unexpected Hy2-Query outbound: ${JSON.stringify(q)}`);
+  }
+
+  const m = byTag("Hy2-Auth-Multi");
+  if (
+    m?.password !== "hy2-b:pass" ||
+    m?.server_port !== 443 ||
+    JSON.stringify(m?.server_ports) !== '["20000:20100","30000:30100"]' ||
+    m?.obfs?.type !== "salamander" ||
+    m?.obfs?.password !== "sal-b"
+  ) {
+    throw new Error(`Unexpected Hy2-Auth-Multi outbound: ${JSON.stringify(m)}`);
+  }
+
+  const r = byTag("Hy2-Range-Only");
+  if (
+    "server_port" in (r || {}) ||
+    JSON.stringify(r?.server_ports) !== '["20000:50000"]' ||
+    r?.obfs?.type !== "salamander" ||
+    r?.obfs?.password !== "sal-c"
+  ) {
+    throw new Error(`Unexpected Hy2-Range-Only outbound: ${JSON.stringify(r)}`);
+  }
+
+  const v6 = byTag("Hy2-IPv6");
+  if (
+    v6?.server !== "2001:db8::1" ||
+    v6?.server_port !== 443 ||
+    JSON.stringify(v6?.server_ports) !== '["60000:61000"]'
+  ) {
+    throw new Error(`Unexpected Hy2-IPv6 outbound: ${JSON.stringify(v6)}`);
+  }
+
+  const y1 = byTag("Hy2-YAML-Scalar");
+  const y2 = byTag("Hy2-YAML-Block");
+  const js = byTag("Hy2-JSON");
+  if (
+    y1?.server_port !== 443 ||
+    JSON.stringify(y1?.server_ports) !== '["20000:50000","30000:30100"]' ||
+    y1?.hop_interval !== "45s" ||
+    y1?.obfs?.password !== "yaml-sal-1" ||
+    "server_port" in (y2 || {}) ||
+    JSON.stringify(y2?.server_ports) !== '["10000:20000","443:443"]' ||
+    y2?.hop_interval !== "1m" ||
+    y2?.obfs?.password !== "yaml-sal-2" ||
+    "server_port" in (js || {}) ||
+    JSON.stringify(js?.server_ports) !== '["20000:50000"]' ||
+    js?.hop_interval !== "20s" ||
+    js?.obfs?.password !== "json-sal"
+  ) {
+    throw new Error("Expected mihomo YAML and sing-box JSON hysteria2 port hopping & salamander round-trip");
+  }
+
+  const hy2Tools = workshopMcp.createWorkshopTools();
+  const describeHy2 = hy2Tools.find((tool) => tool.name === "describe_item").run(workshop.api, {
+    kind: "nodes",
+    id: workshop.api.getState().nodes.find((node) => node.tag === "Hy2-Query").id,
+  });
+  const obfsPwField = describeHy2.fields.find((field) => field.path === "obfsPassword");
+  const serverPortsField = describeHy2.fields.find((field) => field.path === "serverPorts");
+  if (obfsPwField?.value !== "<hidden>" || serverPortsField?.value !== "20000:50000") {
+    throw new Error("Expected MCP describe_item to expose serverPorts and redact hysteria2 obfsPassword");
+  }
+
+  const invalidSaved = workshop.api.saveItem("nodes", null, {
+    tag: "Hy2-Invalid-Obfs",
+    type: "hysteria2",
+    server: "hy2-bad.example.com",
+    serverPort: 443,
+    serverPorts: "bad-port",
+    hopInterval: "15x",
+    password: "pw",
+    obfsType: "salamander",
+    obfsPassword: "",
+  });
+  const badWarnings = workshop.api.validateConfig(workshop.api.buildConfig());
+  const badOutbound = workshop.api.buildConfig().outbounds.find((item) => item.id === invalidSaved.id || item.tag === "Hy2-Invalid-Obfs");
+  if (
+    badOutbound?.obfs ||
+    !badWarnings.some((w) => w.includes("端口跳跃格式")) ||
+    !badWarnings.some((w) => w.includes("跳跃间隔")) ||
+    !badWarnings.some((w) => w.includes("Salamander 混淆但缺少密码"))
+  ) {
+    throw new Error(`Expected validation warnings for malformed hysteria2 options, got: ${badWarnings.join(" | ")}`);
+  }
+
+  // Protocol-scoped node editing: describe_item only exposes fields belonging to each protocol.
+  const describeFieldPaths = (type) =>
+    hy2Tools.find((tool) => tool.name === "describe_item").run(workshop.api, { kind: "nodes", type }).fields.map((f) => f.path);
+  const ssPaths = describeFieldPaths("shadowsocks");
+  const hy2Paths = describeFieldPaths("hysteria2");
+  const vlessPaths = describeFieldPaths("vless");
+  if (
+    !ssPaths.includes("method") ||
+    !ssPaths.includes("plugin") ||
+    ssPaths.includes("transportType") ||
+    ssPaths.includes("tlsEnabled") ||
+    ssPaths.includes("realityPublicKey") ||
+    hy2Paths.includes("transportType") ||
+    hy2Paths.includes("multiplexEnabled") ||
+    hy2Paths.includes("realityEnabled") ||
+    hy2Paths.includes("utlsFingerprint") ||
+    !hy2Paths.includes("serverPorts") ||
+    !hy2Paths.includes("upMbps") ||
+    !hy2Paths.includes("obfsType") ||
+    !vlessPaths.includes("transportType") ||
+    !vlessPaths.includes("realityPublicKey")
+  ) {
+    throw new Error("Expected describe_item fields to be scoped by node protocol");
+  }
+}
+
+// Comprehensive sing-box protocol import/generation compatibility (P0 + P1 + P2).
+{
+  const workshop = await createHeadlessWorkshop();
+  const byTag = (tag) => workshop.api.buildConfig().outbounds.find((item) => item.tag === tag);
+
+  // P0: QUIC protocols never emit uTLS; non-Reality links without fp omit uTLS; IPv6 strips brackets;
+  // httpupgrade & quic transports preserved; VLESS packet_encoding="" stays disabled; multi-link https/socks4a/socks5.
+  const vmessGrpcBase64 = Buffer.from(JSON.stringify({
+    ps: "VMess-gRPC-Link",
+    add: "[2001:db8::2]",
+    port: "443",
+    id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+    aid: "0",
+    scy: "auto",
+    net: "grpc",
+    path: "my-grpc-svc",
+    tls: "tls",
+    sni: "grpc.example.com",
+    alpn: "h2",
+    allowInsecure: true,
+    globalPadding: true,
+    authenticatedLength: true,
+    packetEncoding: "xudp",
+  })).toString("base64");
+  const vmessWsEdBase64 = Buffer.from(JSON.stringify({
+    ps: "VMess-WS-ED",
+    add: "ws-ed.example.com",
+    port: 443,
+    id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    net: "ws",
+    path: "/ws?ed=2048",
+    host: "cdn.example.com",
+    tls: "tls",
+    fp: "firefox",
+  })).toString("base64");
+
+  const linkBatch = [
+    "vless://11111111-1111-1111-1111-111111111111@[2001:db8::10]:443?security=tls&sni=v6.example.com&type=httpupgrade&host=up.example.com&path=%2Fup&packetEncoding=#VLESS-IPv6-Upgrade",
+    "vless://22222222-2222-2222-2222-222222222222@ed.example.com:443?security=tls&type=ws&path=%2Fchat%3Fed%3D2048&host=edge.example.com#VLESS-WS-ED",
+    "trojan://tr-pw@[2001:db8::11]:443?sni=tr.example.com&type=quic#Trojan-QUIC-IPv6",
+    "hy2://hy2-pw@[2001:db8::12]:443?sni=hy2.example.com&fp=chrome&upmbps=100&downmbps=500&pinSHA256=sha256/ABC123#Hy2-NoUtls-BW",
+    "tuic://33333333-3333-3333-3333-333333333333:tuic-pw@[2001:db8::13]:443?sni=tuic.example.com&alpn=h3&congestion_control=bbr&udp_relay_mode=quic&reduce_rtt=1&heartbeat=15&disable_sni=1&allow_insecure=1#TUIC-Full",
+    "anytls://any-pw@any.example.com:443?sni=any.example.com&idle_session_check_interval=20s&idle_session_timeout=45s&min_idle_session=3#AnyTLS-Pool",
+    "ss://YWVzLTI1Ni1nY206c3MtcHc=@obfs.example.com:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dwww.bing.com&uot=1#SS-Obfs-UoT",
+    "ss://MjAyMi1ibGFrZTMtYWVzLTEyOC1nY206c3Mtc3Rscw==@stls-link.example.com:443?plugin=shadow-tls%3Bhost%3Dwww.apple.com%3Bpassword%3Dstls-pw%3Bversion%3D3%3Bfp%3Dchrome#SS-STLS-Link",
+    "shadowtls://stls-standalone@stls.example.com:8443?version=3&sni=cdn.example.com&alpn=h2&fp=safari#STLS-Link",
+    "hysteria://hy1.example.com:443?auth=hy1-auth&obfsParam=hy1-obfs&upmbps=50&downmbps=200&peer=hy1.example.com&alpn=h3#Hy1-Link",
+    "naive+https://nuser:npass@naive.example.com:443#Naive-H2",
+    "naive+quic://nuser:npass@naiveq.example.com:443#Naive-QUIC",
+    "ssh://root:sshpass@ssh.example.com:2222#SSH-Link",
+    "https://huser:hpass@https-proxy.example.com:8443/proxy#HTTPS-Link socks4a://s4user@s4.example.com:1080#SOCKS4a-Link socks5://s5u:s5p@[2001:db8::14]:1080?uot=1#SOCKS5-IPv6",
+    `vmess://${vmessGrpcBase64}`,
+    `vmess://${vmessWsEdBase64}`,
+  ].join("\n");
+  workshop.api.importText(linkBatch, "compat-links.txt");
+
+  const vlessUp = byTag("VLESS-IPv6-Upgrade");
+  if (
+    vlessUp?.server !== "2001:db8::10" ||
+    vlessUp?.transport?.type !== "httpupgrade" ||
+    vlessUp?.transport?.host !== "up.example.com" ||
+    vlessUp?.transport?.path !== "/up" ||
+    "packet_encoding" in (vlessUp || {}) ||
+    vlessUp?.tls?.utls
+  ) {
+    throw new Error(`Unexpected VLESS-IPv6-Upgrade outbound: ${JSON.stringify(vlessUp)}`);
+  }
+
+  const vlessEd = byTag("VLESS-WS-ED");
+  if (
+    vlessEd?.transport?.type !== "ws" ||
+    vlessEd?.transport?.path !== "/chat" ||
+    vlessEd?.transport?.max_early_data !== 2048 ||
+    vlessEd?.transport?.early_data_header_name !== "Sec-WebSocket-Protocol"
+  ) {
+    throw new Error(`Unexpected VLESS-WS-ED outbound: ${JSON.stringify(vlessEd)}`);
+  }
+
+  const trQuic = byTag("Trojan-QUIC-IPv6");
+  if (trQuic?.server !== "2001:db8::11" || trQuic?.transport?.type !== "quic" || trQuic?.tls?.utls) {
+    throw new Error(`Unexpected Trojan-QUIC-IPv6 outbound: ${JSON.stringify(trQuic)}`);
+  }
+
+  const hy2Bw = byTag("Hy2-NoUtls-BW");
+  if (
+    hy2Bw?.server !== "2001:db8::12" ||
+    hy2Bw?.up_mbps !== 100 ||
+    hy2Bw?.down_mbps !== 500 ||
+    hy2Bw?.tls?.utls ||
+    hy2Bw?.tls?.certificate_public_key_sha256?.[0] !== "sha256/ABC123"
+  ) {
+    throw new Error(`Unexpected Hy2-NoUtls-BW outbound: ${JSON.stringify(hy2Bw)}`);
+  }
+
+  const tuicFull = byTag("TUIC-Full");
+  if (
+    tuicFull?.server !== "2001:db8::13" ||
+    tuicFull?.udp_relay_mode !== "quic" ||
+    tuicFull?.zero_rtt_handshake !== true ||
+    tuicFull?.heartbeat !== "15s" ||
+    tuicFull?.tls?.disable_sni !== true ||
+    tuicFull?.tls?.insecure !== true ||
+    tuicFull?.tls?.alpn?.[0] !== "h3" ||
+    tuicFull?.tls?.utls
+  ) {
+    throw new Error(`Unexpected TUIC-Full outbound: ${JSON.stringify(tuicFull)}`);
+  }
+
+  const anyPool = byTag("AnyTLS-Pool");
+  if (
+    anyPool?.idle_session_check_interval !== "20s" ||
+    anyPool?.idle_session_timeout !== "45s" ||
+    anyPool?.min_idle_session !== 3 ||
+    anyPool?.tls?.utls
+  ) {
+    throw new Error(`Unexpected AnyTLS-Pool outbound: ${JSON.stringify(anyPool)}`);
+  }
+
+  const ssObfs = byTag("SS-Obfs-UoT");
+  if (ssObfs?.plugin !== "obfs-local" || ssObfs?.plugin_opts !== "obfs=http;obfs-host=www.bing.com" || ssObfs?.udp_over_tcp !== true) {
+    throw new Error(`Unexpected SS-Obfs-UoT outbound: ${JSON.stringify(ssObfs)}`);
+  }
+
+  const ssStlsLink = byTag("SS-STLS-Link");
+  const stlsHalf = byTag(ssStlsLink?.detour);
+  if (
+    stlsHalf?.type !== "shadowtls" ||
+    stlsHalf?.version !== 3 ||
+    stlsHalf?.password !== "stls-pw" ||
+    stlsHalf?.tls?.server_name !== "www.apple.com" ||
+    stlsHalf?.tls?.utls?.fingerprint !== "chrome"
+  ) {
+    throw new Error(`Unexpected SS-STLS-Link pair: ${JSON.stringify({ ssStlsLink, stlsHalf })}`);
+  }
+
+  const vmessGrpc = byTag("VMess-gRPC-Link");
+  if (
+    vmessGrpc?.server !== "2001:db8::2" ||
+    vmessGrpc?.transport?.type !== "grpc" ||
+    vmessGrpc?.transport?.service_name !== "my-grpc-svc" ||
+    vmessGrpc?.tls?.insecure !== true ||
+    vmessGrpc?.tls?.alpn?.[0] !== "h2" ||
+    vmessGrpc?.tls?.utls ||
+    vmessGrpc?.global_padding !== true ||
+    vmessGrpc?.authenticated_length !== true ||
+    vmessGrpc?.packet_encoding !== "xudp"
+  ) {
+    throw new Error(`Unexpected VMess-gRPC-Link outbound: ${JSON.stringify(vmessGrpc)}`);
+  }
+
+  const vmessEd = byTag("VMess-WS-ED");
+  if (vmessEd?.transport?.path !== "/ws" || vmessEd?.transport?.max_early_data !== 2048 || vmessEd?.tls?.utls?.fingerprint !== "firefox") {
+    throw new Error(`Unexpected VMess-WS-ED outbound: ${JSON.stringify(vmessEd)}`);
+  }
+
+  const httpsOut = byTag("HTTPS-Link");
+  const s4aOut = byTag("SOCKS4a-Link");
+  const s5Out = byTag("SOCKS5-IPv6");
+  const hy1Out = byTag("Hy1-Link");
+  const naiveH2 = byTag("Naive-H2");
+  const naiveQ = byTag("Naive-QUIC");
+  const sshOut = byTag("SSH-Link");
+  if (
+    httpsOut?.type !== "http" || httpsOut?.tls?.enabled !== true || httpsOut?.path !== "/proxy" ||
+    s4aOut?.version !== "4a" ||
+    s5Out?.server !== "2001:db8::14" || s5Out?.udp_over_tcp !== true ||
+    hy1Out?.type !== "hysteria" || hy1Out?.auth_str !== "hy1-auth" || hy1Out?.obfs !== "hy1-obfs" || hy1Out?.up_mbps !== 50 || hy1Out?.tls?.utls ||
+    naiveH2?.type !== "naive" || naiveH2?.quic || naiveH2?.tls?.utls ||
+    naiveQ?.type !== "naive" || naiveQ?.quic !== true || naiveQ?.tls?.utls ||
+    sshOut?.type !== "ssh" || sshOut?.user !== "root" || sshOut?.server_port !== 2222
+  ) {
+    throw new Error("Unexpected extra share-link protocol outbounds");
+  }
+
+  // P1 & P2 mihomo YAML: httpupgrade via v2ray-http-upgrade, smux+brutal, SS obfs, Hy2 up/down,
+  // TUIC heartbeat ms + reduce-rtt, AnyTLS pool, Snell, ECH, udp: false, http-opts path array, mieru warning.
+  workshop.api.importText(`proxies:
+  - name: YAML-Upgrade-Mux
+    type: vless
+    server: up-yaml.example.com
+    port: 443
+    uuid: 44444444-4444-4444-4444-444444444444
+    tls: true
+    udp: false
+    network: ws
+    ws-opts:
+      path: /up-path
+      v2ray-http-upgrade: true
+      headers:
+        Host: up.yaml.example
+        X-Custom: abc
+    smux:
+      enabled: true
+      protocol: h2mux
+      max-connections: 8
+      min-streams: 4
+      padding: true
+      brutal-opts:
+        enabled: true
+        up: 100 Mbps
+        down: 500 Mbps
+  - name: YAML-HTTP-ArrPath
+    type: vmess
+    server: h-yaml.example.com
+    port: 80
+    uuid: 55555555-5555-5555-5555-555555555555
+    cipher: auto
+    network: http
+    http-opts:
+      method: POST
+      path:
+        - /first
+        - /second
+      headers:
+        Host: h.yaml.example
+  - name: YAML-SS-Obfs
+    type: ss
+    server: ss-yaml.example.com
+    port: 8388
+    cipher: 2022-blake3-chacha20-poly1305
+    password: ss-yaml-pw
+    udp-over-tcp: true
+    plugin: obfs
+    plugin-opts:
+      mode: tls
+      host: www.bing.com
+  - name: YAML-Hy2-BW
+    type: hysteria2
+    server: hy2-bw.example.com
+    port: 443
+    password: pw
+    up: 100 Mbps
+    down: 1 Gbps
+  - name: YAML-TUIC-Full
+    type: tuic
+    server: tuic-y.example.com
+    port: 443
+    uuid: 66666666-6666-6666-6666-666666666666
+    password: tpw
+    udp-relay-mode: quic
+    reduce-rtt: true
+    heartbeat-interval: 10000
+    disable-sni: true
+    alpn:
+      - h3
+  - name: YAML-Snell-v4
+    type: snell
+    server: snell.example.com
+    port: 443
+    psk: snell-secret-key
+    version: 4
+    obfs-opts:
+      mode: http
+      host: bing.com
+  - name: YAML-Mieru-Warn
+    type: mieru
+    server: mieru.example.com
+    port: 443
+    username: muser
+    password: mpass
+`, "compat.yaml");
+
+  const yUp = byTag("YAML-Upgrade-Mux");
+  if (
+    yUp?.network !== "tcp" ||
+    yUp?.transport?.type !== "httpupgrade" ||
+    yUp?.transport?.host !== "up.yaml.example" ||
+    yUp?.transport?.headers?.["X-Custom"] !== "abc" ||
+    yUp?.multiplex?.protocol !== "h2mux" ||
+    yUp?.multiplex?.min_streams !== 4 ||
+    yUp?.multiplex?.padding !== true ||
+    yUp?.multiplex?.brutal?.up_mbps !== 100 ||
+    yUp?.multiplex?.brutal?.down_mbps !== 500
+  ) {
+    throw new Error(`Unexpected YAML-Upgrade-Mux outbound: ${JSON.stringify(yUp)}`);
+  }
+
+  const yHttp = byTag("YAML-HTTP-ArrPath");
+  if (yHttp?.transport?.type !== "http" || yHttp?.transport?.path !== "/first" || yHttp?.transport?.method !== "POST") {
+    throw new Error(`Unexpected YAML-HTTP-ArrPath outbound: ${JSON.stringify(yHttp)}`);
+  }
+
+  const ySs = byTag("YAML-SS-Obfs");
+  if (ySs?.method !== "2022-blake3-chacha20-poly1305" || ySs?.plugin !== "obfs-local" || ySs?.plugin_opts !== "obfs=tls;obfs-host=www.bing.com" || ySs?.udp_over_tcp !== true) {
+    throw new Error(`Unexpected YAML-SS-Obfs outbound: ${JSON.stringify(ySs)}`);
+  }
+
+  const yHy2 = byTag("YAML-Hy2-BW");
+  if (yHy2?.up_mbps !== 100 || yHy2?.down_mbps !== 1000 || yHy2?.tls?.utls) {
+    throw new Error(`Unexpected YAML-Hy2-BW outbound: ${JSON.stringify(yHy2)}`);
+  }
+
+  const yTuic = byTag("YAML-TUIC-Full");
+  if (yTuic?.udp_relay_mode !== "quic" || yTuic?.zero_rtt_handshake !== true || yTuic?.heartbeat !== "10s" || yTuic?.tls?.disable_sni !== true || yTuic?.tls?.utls) {
+    throw new Error(`Unexpected YAML-TUIC-Full outbound: ${JSON.stringify(yTuic)}`);
+  }
+
+  const ySnell = byTag("YAML-Snell-v4");
+  if (ySnell?.type !== "snell" || ySnell?.psk !== "snell-secret-key" || ySnell?.version !== 4 || ySnell?.obfs_mode !== "http" || ySnell?.obfs_host !== "bing.com") {
+    throw new Error(`Unexpected YAML-Snell-v4 outbound: ${JSON.stringify(ySnell)}`);
+  }
+
+  const yMieru = byTag("YAML-Mieru-Warn");
+  if (yMieru?.username !== "muser" || yMieru?.password !== "mpass") {
+    throw new Error(`Expected mieru credentials to emit cleanly: ${JSON.stringify(yMieru)}`);
+  }
+
+  // P0 + P2 JSON lossless round-trip: tls.enabled=false stays off; single object import;
+  // Dial Fields, advanced TLS (min_version, cipher_suites, client_key, ECH), Tor, and extra protocol fields survive round-trip.
+  workshop.api.importText(JSON.stringify({
+    type: "vless",
+    tag: "JSON-NoTls-Extra",
+    server: "notls.example.com",
+    server_port: 80,
+    uuid: "77777777-7777-7777-7777-777777777777",
+    packet_encoding: "",
+    tcp_fast_open: true,
+    connect_timeout: "5s",
+    tls: { enabled: false },
+  }), "single.json");
+
+  workshop.api.importText(JSON.stringify([
+    {
+      type: "trojan",
+      tag: "JSON-Adv-TLS",
+      server: "adv.example.com",
+      server_port: 443,
+      password: "adv-pw",
+      tcp_multi_path: true,
+      tls: {
+        enabled: true,
+        server_name: "adv.example.com",
+        min_version: "1.3",
+        curve_preferences: ["X25519MLKEM768", "X25519"],
+        fragment: true,
+        record_fragment: true,
+        client_key: "SECRET-CLIENT-KEY",
+        ech: {
+          enabled: true,
+          config: ["-----BEGIN ECH CONFIGS-----", "AAAA", "-----END ECH CONFIGS-----"],
+          query_server_name: "ech.example.com",
+        },
+      },
+      transport: {
+        type: "grpc",
+        service_name: "svc",
+        idle_timeout: "15s",
+        ping_timeout: "15s",
+        permit_without_stream: true,
+      },
+    },
+    {
+      type: "tor",
+      tag: "JSON-Tor",
+      executable_path: "/usr/bin/tor",
+    },
+  ]), "array.json");
+
+  const jsonNoTls = byTag("JSON-NoTls-Extra");
+  if (
+    jsonNoTls?.tls ||
+    "packet_encoding" in (jsonNoTls || {}) ||
+    jsonNoTls?.tcp_fast_open !== true ||
+    jsonNoTls?.connect_timeout !== "5s"
+  ) {
+    throw new Error(`Unexpected JSON-NoTls-Extra outbound: ${JSON.stringify(jsonNoTls)}`);
+  }
+
+  const jsonAdv = byTag("JSON-Adv-TLS");
+  if (
+    jsonAdv?.tcp_multi_path !== true ||
+    jsonAdv?.tls?.min_version !== "1.3" ||
+    JSON.stringify(jsonAdv?.tls?.curve_preferences) !== '["X25519MLKEM768","X25519"]' ||
+    jsonAdv?.tls?.fragment !== true ||
+    jsonAdv?.tls?.record_fragment !== true ||
+    jsonAdv?.tls?.client_key !== "SECRET-CLIENT-KEY" ||
+    jsonAdv?.tls?.ech?.enabled !== true ||
+    jsonAdv?.tls?.ech?.query_server_name !== "ech.example.com" ||
+    jsonAdv?.transport?.idle_timeout !== "15s" ||
+    jsonAdv?.transport?.permit_without_stream !== true
+  ) {
+    throw new Error(`Unexpected JSON-Adv-TLS outbound: ${JSON.stringify(jsonAdv)}`);
+  }
+
+  const jsonTor = byTag("JSON-Tor");
+  if (jsonTor?.type !== "tor" || "server" in (jsonTor || {}) || jsonTor?.executable_path !== "/usr/bin/tor") {
+    throw new Error(`Unexpected JSON-Tor outbound: ${JSON.stringify(jsonTor)}`);
+  }
+
+  // Validation warnings for mieru and SS udp_over_tcp + multiplex conflict.
+  workshop.api.saveItem("nodes", null, {
+    tag: "SS-Conflict",
+    type: "shadowsocks",
+    server: "conflict.example.com",
+    serverPort: 8388,
+    method: "aes-128-gcm",
+    password: "pw",
+    udpOverTcp: true,
+    multiplexEnabled: true,
+    extraJson: "{not-json",
+  });
+  const compatWarnings = workshop.api.validateConfig(workshop.api.buildConfig()).join("\n");
+  if (
+    !compatWarnings.includes("YAML-Mieru-Warn") ||
+    !compatWarnings.includes("不是官方 sing-box 原生支持的出站类型") ||
+    !compatWarnings.includes("udp_over_tcp 与 multiplex 冲突") ||
+    !compatWarnings.includes("高级透传 JSON")
+  ) {
+    throw new Error(`Expected compatibility validation warnings, got: ${compatWarnings}`);
+  }
+
+  // MCP redaction covers new secrets (psk, client_key inside extraJson).
+  const tools = workshopMcp.createWorkshopTools();
+  const describeSnell = tools.find((tool) => tool.name === "describe_item").run(workshop.api, {
+    kind: "nodes",
+    id: workshop.api.getState().nodes.find((node) => node.tag === "YAML-Snell-v4").id,
+  });
+  const describeAdv = tools.find((tool) => tool.name === "describe_item").run(workshop.api, {
+    kind: "nodes",
+    id: workshop.api.getState().nodes.find((node) => node.tag === "JSON-Adv-TLS").id,
+  });
+  if (
+    describeSnell.fields.find((f) => f.path === "psk")?.value !== "<hidden>" ||
+    String(describeAdv.fields.find((f) => f.path === "extraJson")?.value || "").includes("SECRET-CLIENT-KEY")
+  ) {
+    throw new Error("Expected MCP describe_item to redact snell psk and secrets inside extraJson");
+  }
+
+  // Create-node form completeness: Snell v6 mode, Hy2 bbr_profile, HTTP disable_version_fallback,
+  // Tor fields, SSH host_key/client_version, Hysteria v1 auth/windows, UoT v1, TLS version/cert/pin,
+  // Dial fields, and Multiplex max_streams mode (max_connections=0).
+  workshop.api.saveItem("nodes", null, {
+    tag: "Manual-Snell-v6",
+    type: "snell",
+    server: "snell6.example.com",
+    serverPort: 443,
+    psk: "snell-v6-secret-key",
+    snellVersion: 6,
+    snellMode: "unshaped",
+  });
+  workshop.api.saveItem("nodes", null, {
+    tag: "Manual-Snell-v6-ShortPsk",
+    type: "snell",
+    server: "snell6-bad.example.com",
+    serverPort: 443,
+    psk: "short",
+    snellVersion: 6,
+  });
+  workshop.api.saveItem("nodes", null, {
+    tag: "Manual-Hy2-BBR",
+    type: "hysteria2",
+    server: "hy2-bbr.example.com",
+    serverPort: 443,
+    password: "pw",
+    bbrProfile: "aggressive",
+    tlsCertSha256: "sha256/PIN1, sha256/PIN2",
+    tlsMinVersion: "1.3",
+  });
+  workshop.api.saveItem("nodes", null, {
+    tag: "Manual-HTTP2-NoFallback",
+    type: "http",
+    server: "h2.example.com",
+    serverPort: 443,
+    tlsEnabled: true,
+    httpVersion: "2",
+    httpDisableVersionFallback: true,
+    httpPath: "/ignored-for-h2",
+  });
+  workshop.api.saveItem("nodes", null, {
+    tag: "Manual-Tor",
+    type: "tor",
+    torExecutablePath: "/usr/bin/tor",
+    torDataDirectory: "/var/lib/tor",
+    torExtraArgs: "--quiet --sandbox",
+    torrc: "ClientOnly: 1\nExitNodes: {us}",
+  });
+  workshop.api.saveItem("nodes", null, {
+    tag: "Manual-SSH",
+    type: "ssh",
+    server: "ssh2.example.com",
+    serverPort: 22,
+    username: "ops",
+    sshHostKey: "ssh-ed25519 AAAA1\nssh-ed25519 AAAA2",
+    sshHostKeyAlgorithms: "ssh-ed25519, rsa-sha2-512",
+    sshClientVersion: "SSH-2.0-OpenSSH_9.0",
+  });
+  workshop.api.saveItem("nodes", null, {
+    tag: "Manual-Hy1-Adv",
+    type: "hysteria",
+    server: "hy1-adv.example.com",
+    serverPort: 443,
+    hysteriaAuth: "YWJjZGVm",
+    upMbps: 50,
+    downMbps: 200,
+    recvWindowConn: 15728640,
+    recvWindow: 67108864,
+    disableMtuDiscovery: true,
+  });
+  workshop.api.saveItem("nodes", null, {
+    tag: "Manual-SS-UoTv1",
+    type: "shadowsocks",
+    server: "ss-uot.example.com",
+    serverPort: 8388,
+    method: "aes-256-gcm",
+    password: "pw",
+    udpOverTcp: true,
+    udpOverTcpVersion: "1",
+    connectTimeout: "8s",
+    tcpFastOpen: true,
+    tcpMultiPath: true,
+    udpFragment: "false",
+  });
+  workshop.api.saveItem("nodes", null, {
+    tag: "Manual-VLESS-MaxStreams",
+    type: "vless",
+    server: "mux.example.com",
+    serverPort: 443,
+    uuid: "88888888-8888-8888-8888-888888888888",
+    tlsEnabled: true,
+    tlsMinVersion: "1.3",
+    tlsMaxVersion: "1.2",
+    multiplexEnabled: true,
+    multiplexProtocol: "h2mux",
+    multiplexMaxConnections: 0,
+    multiplexMaxStreams: 16,
+  });
+
+  const mSnell6 = byTag("Manual-Snell-v6");
+  const mHy2Bbr = byTag("Manual-Hy2-BBR");
+  const mHttp2 = byTag("Manual-HTTP2-NoFallback");
+  const mTor = byTag("Manual-Tor");
+  const mSsh = byTag("Manual-SSH");
+  const mHy1 = byTag("Manual-Hy1-Adv");
+  const mSsUot = byTag("Manual-SS-UoTv1");
+  const mMuxStreams = byTag("Manual-VLESS-MaxStreams");
+
+  if (
+    mSnell6?.version !== 6 || mSnell6?.mode !== "unshaped" || "obfs_mode" in mSnell6 ||
+    mHy2Bbr?.bbr_profile !== "aggressive" || JSON.stringify(mHy2Bbr?.tls?.certificate_public_key_sha256) !== '["sha256/PIN1","sha256/PIN2"]' ||
+    "version" in (mHttp2 || {}) || "disable_version_fallback" in (mHttp2 || {}) ||
+    mTor?.executable_path !== "/usr/bin/tor" || mTor?.data_directory !== "/var/lib/tor" || JSON.stringify(mTor?.extra_args) !== '["--quiet","--sandbox"]' || mTor?.torrc?.ClientOnly !== "1" ||
+    JSON.stringify(mSsh?.host_key) !== '["ssh-ed25519 AAAA1","ssh-ed25519 AAAA2"]' || mSsh?.client_version !== "SSH-2.0-OpenSSH_9.0" ||
+    mHy1?.auth !== "YWJjZGVm" || mHy1?.recv_window_conn !== 15728640 || mHy1?.recv_window !== 67108864 || mHy1?.disable_mtu_discovery !== true ||
+    JSON.stringify(mSsUot?.udp_over_tcp) !== '{"enabled":true,"version":1}' || mSsUot?.connect_timeout !== "8s" || mSsUot?.tcp_fast_open !== true || mSsUot?.tcp_multi_path !== true || mSsUot?.udp_fragment !== false ||
+    mMuxStreams?.multiplex?.max_streams !== 16 || "max_connections" in (mMuxStreams?.multiplex || {})
+  ) {
+    throw new Error("Unexpected manual node creation outbound output");
+  }
+
+  const manualWarnings = workshop.api.validateConfig(workshop.api.buildConfig()).join("\n");
+  if (!manualWarnings.includes("12–255 字节") || !manualWarnings.includes("TLS 最低版本") || !manualWarnings.includes("disable_version_fallback 需要 sing-box 1.15+")) {
+    throw new Error(`Expected Snell v6 psk, TLS min>max and HTTP 1.15+ warnings, got: ${manualWarnings}`);
+  }
+  workshop.api.applyValues({ "meta.version": "1.15.x" });
+  const mHttp2In115 = byTag("Manual-HTTP2-NoFallback");
+  if (mHttp2In115?.version !== 2 || mHttp2In115?.disable_version_fallback !== true || "path" in mHttp2In115) {
+    throw new Error(`Expected HTTP version/disable_version_fallback to emit under 1.15.x target: ${JSON.stringify(mHttp2In115)}`);
+  }
+  const describeHy1 = tools.find((tool) => tool.name === "describe_item").run(workshop.api, {
+    kind: "nodes",
+    id: workshop.api.getState().nodes.find((node) => node.tag === "Manual-Hy1-Adv").id,
+  });
+  if (describeHy1.fields.find((f) => f.path === "hysteriaAuth")?.value !== "<hidden>") {
+    throw new Error("Expected MCP describe_item to redact hysteriaAuth");
+  }
+}
+
 console.log("smoke test passed");

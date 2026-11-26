@@ -4,8 +4,8 @@
 
 ## 功能
 
-- 导入和自定义节点：支持手动添加，也支持粘贴/文件导入 `ss://`、`vmess://`、`vless://`、`trojan://`、`hysteria2://`、`tuic://`、`anytls://`、`socks://`、`http://` 等常见分享链接。
-- mihomo/Clash 订阅转换：支持从 YAML `proxies:` 列表提取 ss、vmess、vless、trojan、hysteria2、tuic、anytls、socks5、http 节点并写入 sing-box 节点。
+- 导入和自定义节点：支持手动添加，也支持粘贴/文件导入 `ss://`（含 SIP003 `obfs-local`/`v2ray-plugin`/`shadow-tls` 插件与 `uot`）、`vmess://`、`vless://`、`trojan://`、`hysteria2://`/`hy2://`、`hysteria://`、`tuic://`、`anytls://`、`shadowtls://`、`naive+https://`/`naive+quic://`、`socks://`/`socks4://`/`socks4a://`/`socks5://`、`http://`/`https://`、`ssh://` 分享链接，以及 sing-box JSON（支持完整配置、出站数组或单节点对象，未单独建模的 Dial/TLS/Transport/Multiplex/协议扩展字段会自动保留在「高级透传 JSON」中无损往返）。
+- mihomo/Clash 订阅转换：支持从 YAML `proxies:` 列表提取 ss、vmess、vless、trojan、hysteria2、hysteria、tuic、anytls、shadowtls、socks4/4a/5、http、naive、snell、ssh、tor 节点并写入 sing-box 节点（含 `httpupgrade`/`quic` 传输、WS early data、`smux`+Brutal、ECH、TUIC/AnyTLS/Hysteria2 扩展参数）；官方内核不支持的 `mieru` 节点会在预览中给出警告。
 - 链式代理：节点可选择上游出站，生成 sing-box 1.14 outbound `detour`，mihomo 的 `dialer-proxy` 会自动转换。
 - ShadowTLS：支持 `shadowtls` 节点（v1/v2/v3），由 Shadowsocks 等节点把链式上游指向它。Sub-Store / sing-box JSON 中成对的 shadowsocks + shadowtls outbound 原样导入；mihomo 的 ss `plugin: shadow-tls` 会拆成 shadowsocks 节点 + `<名称>_shadowtls` 节点。shadowtls 节点只承载传输，不会被「包含全部节点」的分流组收入，也不进入「待分配」。
 - 订阅链接管理：保存订阅 URL，可尝试浏览器直接抓取；如果返回 base64、分享链接、mihomo YAML 或 sing-box JSON，会自动转换并存入该订阅同名的节点文件夹。再次抓取时按节点名对比：名称不变的节点原地更新连接信息，保留分流组归属、链式上游、IP 策略和域名解析器；订阅中消失的节点会删除并从分流组移除；新节点标记为「待分配」。抓取失败或未识别到节点时保留原内容。「全部更新」依次刷新所有订阅并汇总新增/更新/删除结果。输入 URL 直接抓取也会自动保存订阅，同名的不同订阅各自使用独立文件夹。如果遇到跨域限制（`Failed to fetch`），可以复制订阅内容后粘贴导入，或配置自建订阅代理、改用 Sub-Store（见下文）。
