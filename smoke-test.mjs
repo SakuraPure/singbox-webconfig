@@ -2582,4 +2582,182 @@ for (const [version, target] of [["1.15.0-alpha.13", "1.15.x"], ["1.16.0-beta.1"
   }
 }
 
+// mihomo YAML parser & proxy mapping edge cases:
+// proxy-groups before proxies, colon inside list items (20000:50000), block scalar (|),
+// single-quote '' escape, SS shadow-tls preserving dialer-proxy + tfo, smux max-streams only,
+// httpupgrade no duplicate Host header, TUIC case/hyphen + v4 token warning, Hysteria v1 fields,
+// Snell v6 mode, SSH host-key/client-version/private-key, default ports for socks/ssh, unsupported xhttp/encryption warnings.
+{
+  const workshop = await createHeadlessWorkshop();
+  const byTag = (tag) => workshop.api.buildConfig().outbounds.find((item) => item.tag === tag);
+
+  workshop.api.importText(`
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - 'Bob''s Hy2'
+      - SS-Chain
+
+proxies:
+  - name: 'Bob''s Hy2'
+    type: hysteria2
+    server: hy2-colon.example.com
+    ports:
+      - 20000:50000
+      - 60000:61000
+    password: hy2-pw
+    bbr-profile: conservative
+    tfo: true
+    mptcp: true
+    fingerprint: 19BF2EA5E000A5DCAA46816795B796A7C8658608E4F9ED83203427CCC191C31D
+    certificate: |
+      -----BEGIN CERTIFICATE-----
+      MIIBTEST
+      -----END CERTIFICATE-----
+  - name: Landing-Socks
+    type: socks5
+    server: socks-default.example.com
+    udp-over-tcp: true
+    udp-over-tcp-version: 1
+  - name: SS-Chain
+    type: ss
+    server: stls-chain.example.com
+    port: 443
+    cipher: 2022-blake3-aes-128-gcm
+    password: ss-pw
+    tfo: true
+    dialer-proxy: Landing-Socks
+    plugin: shadow-tls
+    plugin-opts:
+      host: www.apple.com
+      password: stls-pw
+      version: 3
+  - name: VLESS-Smux-MaxStreams
+    type: vless
+    server: mux-y.example.com
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+    tls: true
+    network: ws
+    ws-opts:
+      path: /u
+      v2ray-http-upgrade: true
+      headers:
+        Host: up.example.com
+        X-Tag: ok
+    smux:
+      enabled: true
+      protocol: h2mux
+      max-streams: 16
+  - name: TUIC-Case-Norm
+    type: tuic
+    server: tuic-c.example.com
+    port: 443
+    uuid: 22222222-2222-2222-2222-222222222222
+    password: tpw
+    congestion-controller: New-Reno
+    udp-relay-mode: QUIC
+  - name: TUIC-v4-Warn
+    type: tuic
+    server: tuic-v4.example.com
+    port: 443
+    token: legacy-token
+  - name: Hy1-YAML-Full
+    type: hysteria
+    server: hy1-y.example.com
+    port: 443
+    auth: YWJjZGVm
+    obfs: none
+    up: 50 Mbps
+    down: 200 Mbps
+    recv-window-conn: 15728640
+    recv-window: 67108864
+    disable-mtu-discovery: true
+    protocol: faketcp
+  - name: Snell-v6-YAML
+    type: snell
+    server: snell6-y.example.com
+    port: 443
+    psk: snell-v6-secret-key
+    version: 6
+    mode: unshaped
+  - name: SSH-YAML-PEM
+    type: ssh
+    server: ssh-y.example.com
+    username: ops
+    client-version: SSH-2.0-OpenSSH_9.0
+    host-key:
+      - ssh-ed25519 AAAA1
+    host-key-algorithms:
+      - ssh-ed25519
+    private-key: |
+      -----BEGIN OPENSSH PRIVATE KEY-----
+      TESTKEY
+      -----END OPENSSH PRIVATE KEY-----
+  - name: VLESS-YAML-Unsup
+    type: vless
+    server: unsup-y.example.com
+    port: 443
+    uuid: 33333333-3333-3333-3333-333333333333
+    tls: true
+    network: xhttp
+    encryption: mlkem768
+`, "advanced-mihomo.yaml");
+
+  const hy2Colon = byTag("Bob-s-Hy2");
+  const landing = byTag("Landing-Socks");
+  const ssChain = byTag("SS-Chain");
+  const stlsChain = byTag(ssChain?.detour);
+  const muxStreams = byTag("VLESS-Smux-MaxStreams");
+  const tuicCase = byTag("TUIC-Case-Norm");
+  const hy1Full = byTag("Hy1-YAML-Full");
+  const snell6 = byTag("Snell-v6-YAML");
+  const sshPem = byTag("SSH-YAML-PEM");
+
+  if (
+    !hy2Colon ||
+    JSON.stringify(hy2Colon.server_ports) !== '["20000:50000","60000:61000"]' ||
+    hy2Colon.bbr_profile !== "conservative" ||
+    hy2Colon.tcp_fast_open !== true ||
+    hy2Colon.tcp_multi_path !== true ||
+    !hy2Colon.tls?.certificate?.[0]?.includes("BEGIN CERTIFICATE") ||
+    landing?.server_port !== 1080 ||
+    JSON.stringify(landing?.udp_over_tcp) !== '{"enabled":true,"version":1}' ||
+    stlsChain?.type !== "shadowtls" ||
+    stlsChain?.detour !== "Landing-Socks" ||
+    "tcp_fast_open" in (ssChain || {}) ||
+    muxStreams?.transport?.type !== "httpupgrade" ||
+    muxStreams?.transport?.host !== "up.example.com" ||
+    "Host" in (muxStreams?.transport?.headers || {}) ||
+    muxStreams?.transport?.headers?.["X-Tag"] !== "ok" ||
+    muxStreams?.multiplex?.max_streams !== 16 ||
+    "max_connections" in (muxStreams?.multiplex || {}) ||
+    tuicCase?.congestion_control !== "new_reno" ||
+    tuicCase?.udp_relay_mode !== "quic" ||
+    hy1Full?.auth !== "YWJjZGVm" ||
+    "obfs" in (hy1Full || {}) ||
+    hy1Full?.recv_window_conn !== 15728640 ||
+    hy1Full?.disable_mtu_discovery !== true ||
+    snell6?.version !== 6 || snell6?.mode !== "unshaped" ||
+    sshPem?.server_port !== 22 ||
+    sshPem?.client_version !== "SSH-2.0-OpenSSH_9.0" ||
+    sshPem?.host_key?.[0] !== "ssh-ed25519 AAAA1" ||
+    !sshPem?.private_key?.includes("BEGIN OPENSSH PRIVATE KEY")
+  ) {
+    throw new Error(`Unexpected mihomo YAML edge case result: ${JSON.stringify({ hy2Colon, landing, ssChain, stlsChain, muxStreams, tuicCase, hy1Full, snell6, sshPem })}`);
+  }
+
+  const yamlWarnings = workshop.api.validateConfig(workshop.api.buildConfig()).join("\n");
+  if (
+    !yamlWarnings.includes("TUIC v4") ||
+    !yamlWarnings.includes("faketcp") ||
+    !yamlWarnings.includes('传输协议 "xhttp"') ||
+    !yamlWarnings.includes('VLESS encryption="mlkem768"') ||
+    !yamlWarnings.includes("整张证书指纹")
+  ) {
+    throw new Error(`Expected mihomo YAML edge case warnings, got: ${yamlWarnings}`);
+  }
+}
+
 console.log("smoke test passed");

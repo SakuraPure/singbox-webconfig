@@ -6438,11 +6438,15 @@
     if (entry.node.type !== "shadowsocks" || plugin !== "shadow-tls") return [entry];
     const opts = pickObject(proxy, ["plugin-opts", "pluginOpts"]);
     const name = `${entry.name || entry.node.tag}_shadowtls`;
+    const upstreamDetour = entry.node.detour || "";
     const shadowTls = createNode({
       tag: name,
       type: "shadowtls",
       server: entry.node.server,
       serverPort: entry.node.serverPort,
+      detour: upstreamDetour,
+      tcpFastOpen: entry.node.tcpFastOpen,
+      tcpMultiPath: entry.node.tcpMultiPath,
       password: valueToText(pick(opts, ["password"])),
       shadowtlsVersion: normalizeShadowTlsVersion(pick(opts, ["version"]) || 2),
       tlsEnabled: true,
@@ -6453,6 +6457,8 @@
       source: entry.node.source,
     });
     entry.node.detour = name;
+    entry.node.tcpFastOpen = false;
+    entry.node.tcpMultiPath = false;
     entry.node.plugin = "";
     entry.node.pluginOpts = "";
     entry.node.utlsFingerprint = "";
@@ -6461,12 +6467,15 @@
 
   function extractYamlList(text, key) {
     const lines = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
-    const start = lines.findIndex((line) => new RegExp(`^\\s*${escapeRegExp(key)}\\s*:`).test(stripYamlComment(line)));
+    const topLevelRe = new RegExp(`^${escapeRegExp(key)}\\s*:`);
+    const anyIndentRe = new RegExp(`^\\s*${escapeRegExp(key)}\\s*:`);
+    let start = lines.findIndex((line) => topLevelRe.test(stripYamlComment(line)));
+    if (start === -1) start = lines.findIndex((line) => anyIndentRe.test(stripYamlComment(line)));
     if (start === -1) return [];
 
     const startLine = stripYamlComment(lines[start]);
     const keyIndent = countIndent(startLine);
-    const inlineValue = startLine.replace(new RegExp(`^\\s*${escapeRegExp(key)}\\s*:`), "").trim();
+    const inlineValue = startLine.replace(anyIndentRe, "").trim();
     if (inlineValue.startsWith("[")) {
       const parsed = parseYamlValue(inlineValue);
       return Array.isArray(parsed) ? parsed.filter((item) => item && typeof item === "object") : [];
@@ -6474,11 +6483,17 @@
 
     const block = [];
     for (let index = start + 1; index < lines.length; index += 1) {
-      const raw = stripYamlComment(lines[index]);
-      if (!raw.trim()) continue;
-      const indent = countIndent(raw);
-      if (indent <= keyIndent && /^[^\s].*:\s*/.test(raw)) break;
-      block.push(raw);
+      const rawLine = lines[index];
+      const stripped = stripYamlComment(rawLine);
+      const trimmed = stripped.trim();
+      if (!trimmed) {
+        block.push(rawLine);
+        continue;
+      }
+      if (trimmed === "---" || trimmed === "...") break;
+      const indent = countIndent(stripped);
+      if (indent <= keyIndent && !/^\s*-/.test(stripped) && splitYamlKeyValue(trimmed)) break;
+      block.push(rawLine);
     }
 
     return parseYamlListBlock(block);
@@ -6488,18 +6503,31 @@
     const items = [];
     let current = null;
     let listIndent = null;
+    let scalarIndent = null;
 
-    for (const raw of lines) {
-      if (!raw.trim()) continue;
-      const match = /^(\s*)-\s*(.*)$/.exec(raw);
-      const indent = match ? match[1].length : countIndent(raw);
+    for (const rawLine of lines) {
+      if (scalarIndent !== null) {
+        if (!rawLine.trim() || countIndent(rawLine) > scalarIndent) {
+          if (current) current.push(rawLine);
+          continue;
+        }
+        scalarIndent = null;
+      }
+      const stripped = stripYamlComment(rawLine);
+      if (!stripped.trim()) continue;
+      const match = /^(\s*)-\s*(.*)$/.exec(stripped);
+      const indent = match ? match[1].length : countIndent(stripped);
 
       if (match && (listIndent === null || indent === listIndent)) {
         if (current) items.push(parseYamlObjectLines(current, listIndent));
         listIndent = indent;
-        current = [raw];
+        current = [rawLine];
       } else if (current) {
-        current.push(raw);
+        current.push(rawLine);
+      }
+      const kv = splitYamlKeyValue((match ? match[2] : stripped.trimStart()).trim());
+      if (kv && /^[|>][+-]?$/.test(kv.value)) {
+        scalarIndent = match ? match[1].length + 2 : indent;
       }
     }
 
@@ -6507,11 +6535,37 @@
     return items.filter((item) => item && Object.keys(item).length);
   }
 
+  function flushYamlBlockScalar(scalar) {
+    let lines = [...scalar.buf];
+    while (lines.length && lines[lines.length - 1] === "") lines.pop();
+    const joined = scalar.style === ">"
+      ? lines.map((line) => line.trim()).join("\n").replace(/([^\n])\n([^\n])/g, "$1 $2")
+      : lines.join("\n");
+    scalar.target[scalar.key] = scalar.chomp === "+" ? `${joined}\n` : joined;
+  }
+
   function parseYamlObjectLines(lines, listIndent) {
     const root = {};
     const stack = [{ indent: listIndent, value: root, owner: null, key: "" }];
+    let blockScalar = null;
 
-    for (const raw of lines) {
+    for (const rawLine of lines) {
+      if (blockScalar) {
+        if (!rawLine.trim()) {
+          blockScalar.buf.push("");
+          continue;
+        }
+        const lineIndent = countIndent(rawLine);
+        if (lineIndent > blockScalar.keyIndent) {
+          if (blockScalar.contentIndent === null) blockScalar.contentIndent = lineIndent;
+          blockScalar.buf.push(rawLine.slice(Math.min(blockScalar.contentIndent, lineIndent)));
+          continue;
+        }
+        flushYamlBlockScalar(blockScalar);
+        blockScalar = null;
+      }
+
+      const raw = stripYamlComment(rawLine);
       const itemMatch = /^(\s*)-\s*(.*)$/.exec(raw);
       const indent = itemMatch ? itemMatch[1].length + 2 : countIndent(raw);
       const content = (itemMatch ? itemMatch[2] : raw.trimStart()).trim();
@@ -6546,7 +6600,18 @@
 
       const parent = stack[stack.length - 1].value;
       const key = unquoteYaml(keyValue.key);
-      if (!keyValue.value) {
+      const scalarMatch = /^([|>])([+-]?)$/.exec(keyValue.value);
+      if (scalarMatch) {
+        blockScalar = {
+          keyIndent: indent,
+          contentIndent: null,
+          style: scalarMatch[1],
+          chomp: scalarMatch[2],
+          target: parent,
+          key,
+          buf: [],
+        };
+      } else if (!keyValue.value) {
         parent[key] = {};
         stack.push({ indent, value: parent[key], owner: parent, key });
       } else {
@@ -6554,11 +6619,12 @@
       }
     }
 
+    if (blockScalar) flushYamlBlockScalar(blockScalar);
     return root;
   }
 
-  function splitYamlKeyValue(content) {
-    const index = findTopLevelColon(content);
+  function splitYamlKeyValue(content, flowMode = false) {
+    const index = findTopLevelColon(content, flowMode);
     if (index === -1) return null;
     return {
       key: content.slice(0, index).trim(),
@@ -6590,7 +6656,7 @@
     const body = value.trim().replace(/^\{/, "").replace(/\}$/, "");
     const result = {};
     for (const item of splitFlowItems(body)) {
-      const keyValue = splitYamlKeyValue(item);
+      const keyValue = splitYamlKeyValue(item, true);
       if (!keyValue) continue;
       result[unquoteYaml(keyValue.key)] = parseYamlValue(keyValue.value);
     }
@@ -6608,7 +6674,16 @@
       const previous = value[index - 1];
       if (quote) {
         current += char;
-        if (char === quote && previous !== "\\") quote = "";
+        if (quote === "'") {
+          if (char === "'" && value[index + 1] === "'") {
+            current += value[index + 1];
+            index += 1;
+          } else if (char === "'") {
+            quote = "";
+          }
+        } else if (char === quote && previous !== "\\") {
+          quote = "";
+        }
         continue;
       }
       if (char === "\"" || char === "'") {
@@ -6630,14 +6705,20 @@
     return items;
   }
 
-  function findTopLevelColon(value) {
+  function findTopLevelColon(value, flowMode = false) {
     let quote = "";
     let depth = 0;
+    let fallbackColon = -1;
     for (let index = 0; index < value.length; index += 1) {
       const char = value[index];
       const previous = value[index - 1];
       if (quote) {
-        if (char === quote && previous !== "\\") quote = "";
+        if (quote === "'") {
+          if (char === "'" && value[index + 1] === "'") index += 1;
+          else if (char === "'") quote = "";
+        } else if (char === quote && previous !== "\\") {
+          quote = "";
+        }
         continue;
       }
       if (char === "\"" || char === "'") {
@@ -6646,9 +6727,14 @@
       }
       if (char === "{" || char === "[") depth += 1;
       if (char === "}" || char === "]") depth -= 1;
-      if (char === ":" && depth === 0) return index;
+      if (char === ":" && depth === 0) {
+        const next = value[index + 1];
+        const isYamlSeparator = next === undefined || /\s/.test(next) || (flowMode && (previous === "\"" || previous === "'"));
+        if (isYamlSeparator) return index;
+        if (flowMode && fallbackColon === -1) fallbackColon = index;
+      }
     }
-    return -1;
+    return fallbackColon;
   }
 
   function stripYamlComment(line) {
@@ -6657,7 +6743,12 @@
       const char = line[index];
       const previous = line[index - 1];
       if (quote) {
-        if (char === quote && previous !== "\\") quote = "";
+        if (quote === "'") {
+          if (char === "'" && line[index + 1] === "'") index += 1;
+          else if (char === "'") quote = "";
+        } else if (char === quote && previous !== "\\") {
+          quote = "";
+        }
         continue;
       }
       if (char === "\"" || char === "'") {
@@ -6671,8 +6762,11 @@
 
   function unquoteYaml(value) {
     const text = String(value ?? "").trim();
-    if ((text.startsWith("\"") && text.endsWith("\"")) || (text.startsWith("'") && text.endsWith("'"))) {
-      return text.slice(1, -1).replace(/\\"/g, "\"").replace(/\\'/g, "'");
+    if (text.startsWith("\"") && text.endsWith("\"") && text.length >= 2) {
+      return text.slice(1, -1).replace(/\\"/g, "\"").replace(/\\\\/g, "\\");
+    }
+    if (text.startsWith("'") && text.endsWith("'") && text.length >= 2) {
+      return text.slice(1, -1).replace(/''/g, "'");
     }
     return text;
   }
@@ -6729,10 +6823,12 @@
     const wsHeaders = pickObject(wsOpts, ["headers"]);
     const httpHeaders = pickObject(httpOpts, ["headers"]);
     const rawNetwork = valueToText(pick(proxy, ["network", "net", "ws-opts.type"])) || "tcp";
-    const isHttpUpgrade = rawNetwork.toLowerCase() === "httpupgrade" || toBoolean(pick(wsOpts, ["v2ray-http-upgrade", "v2rayHttpUpgrade"]));
+    const rawNetworkLower = rawNetwork.trim().toLowerCase();
+    const unsupportedNetwork = ["xhttp", "splithttp", "kcp", "mkcp"].includes(rawNetworkLower) ? rawNetworkLower : "";
+    const isHttpUpgrade = rawNetworkLower === "httpupgrade" || toBoolean(pick(wsOpts, ["v2ray-http-upgrade", "v2rayHttpUpgrade"]));
     const network = isHttpUpgrade ? "httpupgrade" : normalizeTransportType(rawNetwork);
     const tlsEnabled = toBoolean(pick(proxy, ["tls"])) || Object.keys(realityOpts).length > 0 || protocolRequiresTls(type);
-    const server = valueToText(pick(proxy, ["server", "address"]));
+    const server = stripIpv6Brackets(valueToText(pick(proxy, ["server", "address"])));
     const rawPort = pick(proxy, ["port", "server-port", "server_port"]);
     const rawServerPorts = type === "hysteria2" ? pick(proxy, ["ports", "server-ports", "server_ports", "serverPorts", "mport"]) : undefined;
     const serverPorts = type === "hysteria2" ? formatHysteria2ServerPorts(rawServerPorts) : "";
@@ -6754,9 +6850,22 @@
     const caps = nodeProtocolMeta(type);
     const udpFlag = proxy.udp;
     const nodeNetwork = udpFlag === false ? "tcp" : normalizeNodeNetwork(pick(proxy, ["network-type"]));
+    const rawFp = valueToText(pick(proxy, ["fingerprint"]));
     const utlsRaw = normalizeUtlsFingerprint(valueToText(pick(proxy, ["client-fingerprint", "fingerprint"])));
+    const certFingerprint = rawFp && !isValidUtlsFingerprint(rawFp) && normalizeWholeCertSha256(rawFp) ? rawFp : "";
     // Keep client-fingerprint on ss temporarily so mihomoShadowTlsEntries can copy it onto the shadowtls half.
     const preserveStlsFp = type === "shadowsocks" && valueToText(pick(proxy, ["plugin"])).toLowerCase() === "shadow-tls";
+    const smuxMaxStreams = Number(pick(smuxOpts, ["max-streams", "maxStreams"])) || 0;
+    const smuxRawMaxConns = pick(smuxOpts, ["max-connections", "maxConnections"]);
+    const smuxMaxConns = smuxRawMaxConns !== undefined
+      ? Math.max(0, Number(smuxRawMaxConns) || 0)
+      : smuxMaxStreams > 0
+        ? 0
+        : 4;
+    const notes = [];
+    if (unsupportedNetwork) {
+      notes.push(`原节点传输协议 "${unsupportedNetwork}" 不被 sing-box 原生支持，已回落为 tcp，可能无法连接。`);
+    }
 
     const node = createNode({
       tag: valueToText(pick(proxy, ["name", "tag"])) || `${labelFor(outboundTypes, type)}-${server || "node"}`,
@@ -6767,11 +6876,14 @@
       network: caps.network ? nodeNetwork : "",
       detour: valueToText(pick(proxy, ["dialer-proxy", "dialerProxy", "detour"])),
       domainStrategy: mihomoIpVersionStrategies[valueToText(pick(proxy, ["ip-version", "ipVersion"])).toLowerCase()] || "",
+      tcpFastOpen: toBoolean(pick(proxy, ["tfo", "tcp-fast-open"])),
+      tcpMultiPath: toBoolean(pick(proxy, ["mptcp", "tcp-multi-path"])),
       tlsEnabled,
       serverName: valueToText(pick(proxy, ["servername", "sni", "server-name"])) || valueToText(pick(realityOpts, ["server-name", "serverName"])),
       disableSni: toBoolean(pick(proxy, ["disable-sni", "disableSni"])),
       tlsInsecure: toBoolean(pick(proxy, ["skip-cert-verify", "skipCertVerify", "allow-insecure"])),
-      tlsCertFullSha256: hexSha256ToBase64(valueToText(pick(proxy, ["fingerprint"]))) ? valueToText(pick(proxy, ["fingerprint"])) : "",
+      tlsCertFullSha256: certFingerprint,
+      tlsCertificate: valueToText(pick(proxy, ["certificate"])),
       utlsFingerprint: (caps.utls || preserveStlsFp) ? utlsRaw : "",
       alpn: arrayToText(pick(proxy, ["alpn"])),
       echEnabled: toBoolean(pick(echOpts, ["enable", "enabled"])),
@@ -6784,12 +6896,12 @@
       maxEarlyData: wsMaxEarlyData,
       earlyDataHeaderName: wsEarlyHeader,
       httpMethod: valueToText(pick(httpOpts, ["method"])),
-      transportHeaders: formatHeadersObject(transportHeaderSource, network === "ws" || network === "http"),
+      transportHeaders: formatHeadersObject(transportHeaderSource, network === "ws" || network === "http" || network === "httpupgrade"),
       multiplexEnabled: caps.multiplex && toBoolean(pick(smuxOpts, ["enabled"])),
       multiplexProtocol: valueToText(pick(smuxOpts, ["protocol"])) || "smux",
-      multiplexMaxConnections: Number(pick(smuxOpts, ["max-connections", "maxConnections"])) || 4,
+      multiplexMaxConnections: smuxMaxConns,
       multiplexMinStreams: Number(pick(smuxOpts, ["min-streams", "minStreams"])) || 0,
-      multiplexMaxStreams: Number(pick(smuxOpts, ["max-streams", "maxStreams"])) || 0,
+      multiplexMaxStreams: smuxMaxStreams,
       multiplexPadding: toBoolean(pick(smuxOpts, ["padding"])),
       multiplexBrutalEnabled: toBoolean(pick(brutalOpts, ["enabled"])),
       multiplexBrutalUpMbps: parseMbps(pick(brutalOpts, ["up", "up-mbps", "up_mbps"])),
@@ -6805,6 +6917,7 @@
       node.password = valueToText(pick(proxy, ["password"]));
       node.tlsEnabled = false;
       node.udpOverTcp = toBoolean(pick(proxy, ["udp-over-tcp", "udpOverTcp"]));
+      node.udpOverTcpVersion = valueToText(pick(proxy, ["udp-over-tcp-version", "udpOverTcpVersion"]));
       const rawPlugin = valueToText(pick(proxy, ["plugin"])).toLowerCase();
       if (rawPlugin === "obfs" || rawPlugin === "obfs-local" || rawPlugin === "simple-obfs") {
         node.plugin = "obfs-local";
@@ -6825,12 +6938,17 @@
       node.flow = normalizeVlessFlow(valueToText(pick(proxy, ["flow"])));
       const pe = pick(proxy, ["packet-encoding", "packetEncoding"]);
       node.packetEncoding = pe !== undefined ? valueToText(pe) : "xudp";
+      const enc = valueToText(pick(proxy, ["encryption"])).trim();
+      if (enc && enc.toLowerCase() !== "none") {
+        notes.push(`原节点包含 VLESS encryption="${enc}"，sing-box 暂不支持非 none 的 VLESS 载荷加密。`);
+      }
     } else if (type === "trojan" || type === "hysteria2" || type === "anytls") {
       node.password = valueToText(pick(proxy, ["password", "auth-str", "auth_str"]));
       if (type === "hysteria2") {
         node.hopInterval = normalizeHopInterval(pick(proxy, ["hop-interval", "hop_interval", "hopInterval"]));
         node.upMbps = parseMbps(pick(proxy, ["up", "up-mbps", "up_mbps"]));
         node.downMbps = parseMbps(pick(proxy, ["down", "down-mbps", "down_mbps"]));
+        node.bbrProfile = valueToText(pick(proxy, ["bbr-profile", "bbr_profile"])).toLowerCase();
         const rawObfs = pick(proxy, ["obfs"]);
         const obfsObj = rawObfs && typeof rawObfs === "object" && !Array.isArray(rawObfs) ? rawObfs : null;
         const obfsTypeRaw = obfsObj ? pick(obfsObj, ["type"]) : rawObfs;
@@ -6853,8 +6971,14 @@
     } else if (type === "tuic") {
       node.uuid = valueToText(pick(proxy, ["uuid"]));
       node.password = valueToText(pick(proxy, ["password"]));
-      node.congestionControl = valueToText(pick(proxy, ["congestion-controller", "congestion-control", "congestionControl"])) || "bbr";
-      node.udpRelayMode = valueToText(pick(proxy, ["udp-relay-mode", "udp_relay_mode", "udpRelayMode"]));
+      const token = valueToText(pick(proxy, ["token"]));
+      if (token && !node.uuid) {
+        notes.push("原节点为 TUIC v4（token 认证），sing-box 仅支持 TUIC v5（uuid + password）。");
+      }
+      const rawCc = valueToText(pick(proxy, ["congestion-controller", "congestion-control", "congestionControl"])).trim().toLowerCase().replace(/-/g, "_");
+      node.congestionControl = ["bbr", "cubic", "new_reno"].includes(rawCc) ? rawCc : "bbr";
+      const rawUdpMode = valueToText(pick(proxy, ["udp-relay-mode", "udp_relay_mode", "udpRelayMode"])).trim().toLowerCase();
+      node.udpRelayMode = ["native", "quic"].includes(rawUdpMode) ? rawUdpMode : "";
       node.udpOverStream = toBoolean(pick(proxy, ["udp-over-stream", "udp_over_stream"]));
       node.zeroRttHandshake = toBoolean(pick(proxy, ["reduce-rtt", "zero-rtt-handshake", "zero_rtt_handshake"]));
       node.heartbeat = normalizeMihomoHeartbeat(pick(proxy, ["heartbeat-interval", "heartbeat"]));
@@ -6863,6 +6987,7 @@
       node.username = valueToText(pick(proxy, ["username", "user"]));
       node.password = valueToText(pick(proxy, ["password", "pass"]));
       node.udpOverTcp = toBoolean(pick(proxy, ["udp-over-tcp", "udpOverTcp"]));
+      node.udpOverTcpVersion = valueToText(pick(proxy, ["udp-over-tcp-version", "udpOverTcpVersion"]));
     } else if (type === "http") {
       node.username = valueToText(pick(proxy, ["username", "user"]));
       node.password = valueToText(pick(proxy, ["password", "pass"]));
@@ -6870,9 +6995,18 @@
       node.httpHeaders = formatHeadersObject(pickObject(proxy, ["headers"]));
     } else if (type === "hysteria") {
       node.password = valueToText(pick(proxy, ["auth-str", "auth_str", "password"]));
-      node.obfsPassword = valueToText(pick(proxy, ["obfs"]));
+      node.hysteriaAuth = valueToText(pick(proxy, ["auth"]));
+      const rawObfs = valueToText(pick(proxy, ["obfs"])).trim();
+      node.obfsPassword = rawObfs && rawObfs.toLowerCase() !== "none" ? rawObfs : "";
       node.upMbps = parseMbps(pick(proxy, ["up", "up-mbps", "up_mbps"]));
       node.downMbps = parseMbps(pick(proxy, ["down", "down-mbps", "down_mbps"]));
+      node.recvWindowConn = Math.max(0, Number(pick(proxy, ["recv-window-conn", "recv_window_conn"])) || 0);
+      node.recvWindow = Math.max(0, Number(pick(proxy, ["recv-window", "recv_window"])) || 0);
+      node.disableMtuDiscovery = toBoolean(pick(proxy, ["disable-mtu-discovery", "disable_mtu_discovery"]));
+      const proto = valueToText(pick(proxy, ["protocol"])).trim().toLowerCase();
+      if (proto && proto !== "udp") {
+        notes.push(`Hysteria v1 原节点 protocol="${proto}" 不被 sing-box 支持（仅支持 udp）。`);
+      }
     } else if (type === "naive") {
       node.username = valueToText(pick(proxy, ["username", "user"]));
       node.password = valueToText(pick(proxy, ["password", "pass"]));
@@ -6882,6 +7016,7 @@
     } else if (type === "snell") {
       node.psk = valueToText(pick(proxy, ["psk", "password"]));
       node.snellVersion = Number(pick(proxy, ["version"])) === 6 ? 6 : 4;
+      node.snellMode = valueToText(pick(proxy, ["mode"]));
       const obfsOpts = pickObject(proxy, ["obfs-opts", "obfsOpts"]);
       node.obfsMode = valueToText(pick(obfsOpts, ["mode"]));
       node.obfsHost = valueToText(pick(obfsOpts, ["host"]));
@@ -6889,9 +7024,15 @@
       node.username = valueToText(pick(proxy, ["username", "user"]));
       node.password = valueToText(pick(proxy, ["password", "pass"]));
       node.privateKey = valueToText(pick(proxy, ["private-key", "private_key"]));
+      node.privateKeyPath = valueToText(pick(proxy, ["private-key-path", "private_key_path"]));
       node.privateKeyPassphrase = valueToText(pick(proxy, ["private-key-passphrase", "private_key_passphrase"]));
+      const rawHostKey = pick(proxy, ["host-key", "host_key"]);
+      node.sshHostKey = Array.isArray(rawHostKey) ? rawHostKey.join("\n") : valueToText(rawHostKey);
+      node.sshHostKeyAlgorithms = arrayToText(pick(proxy, ["host-key-algorithms", "host_key_algorithms"]));
+      node.sshClientVersion = valueToText(pick(proxy, ["client-version", "client_version"]));
     }
 
+    if (notes.length) node.importNote = notes.join(" ");
     return (type === "tor" || node.server) ? node : null;
   }
 
@@ -6926,6 +7067,9 @@
   }
 
   function defaultMihomoPort(type, tlsEnabled) {
+    if (type === "tor") return 0;
+    if (type === "socks") return 1080;
+    if (type === "ssh") return 22;
     if (tlsEnabled || protocolRequiresTls(type)) return 443;
     return type === "http" ? 80 : 443;
   }
